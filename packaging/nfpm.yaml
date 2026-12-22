@@ -34,6 +34,8 @@ contents:
     dst: /usr/share/doc/hidaccel/hidaccel.conf.exemplo
   - src: ./README.md
     dst: /usr/share/doc/hidaccel/README.md
+  - src: ./README.pt-BR.md
+    dst: /usr/share/doc/hidaccel/README.pt-BR.md
   - src: ./LICENSE
     dst: /usr/share/licenses/hidaccel/LICENSE
 
