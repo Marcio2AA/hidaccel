@@ -15,7 +15,7 @@ jobs:
     # Ubuntu 22.04 = glibc 2.35: os binários rodam em Arch, Fedora, Debian 12+ e Ubuntu 22.04+
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Versão
         run: |
@@ -27,13 +27,13 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y clang llvm libelf-dev zlib1g-dev libzstd-dev pkg-config \
-            libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev
+            libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev librsvg2-bin
 
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: gui
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v6
         with:
           go-version: stable
           cache: false
@@ -83,8 +83,8 @@ jobs:
           cp packaging/appimage/AppRun $A/AppRun
           cp packaging/hidaccel.desktop $A/hidaccel.desktop
           cp packaging/hidaccel.desktop $A/usr/share/applications/
-          cp packaging/icone/hidaccel.svg $A/hidaccel.svg
-          cp packaging/icone/hidaccel.svg $A/.DirIcon
+          rsvg-convert -w 256 -h 256 packaging/icone/hidaccel.svg -o $A/hidaccel.png
+          cp $A/hidaccel.png $A/.DirIcon
           cp packaging/icone/hidaccel.svg $A/usr/share/icons/hicolor/scalable/apps/
           curl -fsSL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           chmod +x appimagetool
@@ -96,7 +96,7 @@ jobs:
           sha256sum * > SHA256SUMS
           cat SHA256SUMS
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: hidaccel-${{ env.VERSAO }}
           path: dist/*
