@@ -1,0 +1,22 @@
+# hidaccel — exemplo de configuração (estilo RawAccel)
+# A interface gráfica grava este arquivo em ~/.config/hidaccel/hidaccel.conf
+# e liga /etc/hidaccel.conf a ele. O serviço aplica ao salvar.
+
+ligado = sim
+# mouses: * = todos; ou vendor:product em hex (373b:11fe), ou fabricante inteiro (373b:*)
+dispositivos = *
+# modo: linear | classic | natural | power | desligado
+modo = linear
+# estilo: ganho (como o RawAccel) | legado
+estilo = ganho
+sensibilidade = 1.0
+# linear/classic: ganho por contagem/ms · natural: decaimento · power: escala
+aceleracao = 0.02
+# classic/power
+expoente = 2.0
+# velocidade (contagens/ms) em que a aceleração começa
+offset = 3
+# linear/classic: ganho máximo · natural: limite · power: piso · 0 = sem cap
+cap = 1.5
+# suavização da velocidade medida, em ms
+suavizacao_ms = 2.0

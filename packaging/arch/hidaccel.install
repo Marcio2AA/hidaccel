@@ -1,0 +1,15 @@
+post_install() {
+    systemctl daemon-reload 2>/dev/null || true
+    echo "hidaccel: abra o app 'hidaccel' no menu e clique em Conectar para ligar o serviço."
+}
+post_upgrade() {
+    systemctl daemon-reload 2>/dev/null || true
+    systemctl try-restart hidaccel.service 2>/dev/null || true
+}
+pre_remove() {
+    systemctl disable --now hidaccel.service 2>/dev/null || true
+}
+post_remove() {
+    [ -L /etc/hidaccel.conf ] && rm -f /etc/hidaccel.conf
+    systemctl daemon-reload 2>/dev/null || true
+}

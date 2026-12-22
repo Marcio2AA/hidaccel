@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=hidaccel
+GenericName=Aceleração do mouse
+Comment=Curvas de aceleração de mouse estilo RawAccel, aplicadas no kernel
+Exec=hidaccel-gui
+Icon=hidaccel
+Terminal=false
+Categories=Settings;HardwareSettings;
+Keywords=mouse;aceleração;acceleration;rawaccel;sensibilidade;sensitivity;
+StartupWMClass=hidaccel-gui

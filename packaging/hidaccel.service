@@ -1,0 +1,18 @@
+[Unit]
+Description=hidaccel - aceleração de mouse estilo RawAccel (HID-BPF)
+Documentation=https://github.com/Marcio2AA/hidaccel
+After=systemd-udevd.service
+
+[Service]
+ExecStart=/usr/bin/hidaccel daemon
+Restart=on-failure
+RestartSec=2
+RuntimeDirectory=hidaccel
+RuntimeDirectoryPreserve=no
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

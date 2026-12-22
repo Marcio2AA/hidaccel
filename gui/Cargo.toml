@@ -1,0 +1,23 @@
+[package]
+name = "hidaccel-gui"
+version = "1.0.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Interface gráfica do hidaccel (aceleração de mouse estilo RawAccel via HID-BPF)"
+
+[[bin]]
+name = "hidaccel-gui"
+path = "src/main.rs"
+
+[dependencies]
+slint = { version = "~1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software"] }
+
+[build-dependencies]
+slint-build = "~1.19"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

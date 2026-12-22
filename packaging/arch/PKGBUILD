@@ -1,0 +1,33 @@
+# Compila o hidaccel a partir do código-fonte (a Release já traz o .pkg.tar.zst pronto).
+# Uso: makepkg -si
+pkgname=hidaccel
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Aceleração de mouse estilo RawAccel aplicada no kernel (HID-BPF), com interface gráfica"
+arch=('x86_64')
+url="https://github.com/Marcio2AA/hidaccel"
+license=('GPL-3.0-or-later')
+depends=('glibc' 'libbpf' 'libelf' 'libxkbcommon' 'fontconfig' 'polkit')
+makedepends=('clang' 'cargo')
+install=hidaccel.install
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+    cd "$pkgname-$pkgver"
+    make -C daemon VERSAO="$pkgver" PREFIX=/usr
+    cd gui
+    cargo build --release --locked
+}
+
+package() {
+    cd "$pkgname-$pkgver"
+    make -C daemon install DESTDIR="$pkgdir" PREFIX=/usr VERSAO="$pkgver"
+    install -Dm755 gui/target/release/hidaccel-gui "$pkgdir/usr/bin/hidaccel-gui"
+    install -Dm644 packaging/hidaccel.service "$pkgdir/usr/lib/systemd/system/hidaccel.service"
+    install -Dm644 packaging/hidaccel.desktop "$pkgdir/usr/share/applications/hidaccel.desktop"
+    install -Dm644 packaging/icone/hidaccel.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/hidaccel.svg"
+    install -Dm644 packaging/hidaccel.conf.exemplo "$pkgdir/usr/share/doc/hidaccel/hidaccel.conf.exemplo"
+    install -Dm644 README.md "$pkgdir/usr/share/doc/hidaccel/README.md"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/hidaccel/LICENSE"
+}

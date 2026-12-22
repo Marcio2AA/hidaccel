@@ -1,0 +1,7 @@
+/gui/target/
+/daemon/hidaccel
+/daemon/hidaccel.bpf.o
+/staging/
+/dist/
+/AppDir/
+__pycache__/

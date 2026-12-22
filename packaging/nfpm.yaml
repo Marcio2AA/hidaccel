@@ -1,0 +1,63 @@
+# Usado pelo GitHub Actions: gera .deb, .rpm e .pkg.tar.zst (Arch)
+name: hidaccel
+arch: amd64
+platform: linux
+version: ${VERSAO}
+release: 1
+section: utils
+priority: optional
+maintainer: Marcio2AA <https://github.com/Marcio2AA>
+description: |
+  Aceleração de mouse estilo RawAccel para Linux, aplicada no kernel via HID-BPF.
+  Funciona em qualquer ambiente (KDE, GNOME, X11, Wayland) e dentro dos jogos,
+  inclusive pelo Proton. Traz um serviço (hidaccel) e uma interface gráfica (hidaccel-gui).
+vendor: hidaccel
+homepage: https://github.com/Marcio2AA/hidaccel
+license: GPL-3.0-or-later
+
+contents:
+  - src: ./staging/usr/bin/hidaccel
+    dst: /usr/bin/hidaccel
+    file_info: { mode: 0755 }
+  - src: ./staging/usr/bin/hidaccel-gui
+    dst: /usr/bin/hidaccel-gui
+    file_info: { mode: 0755 }
+  - src: ./staging/usr/lib/hidaccel/hidaccel.bpf.o
+    dst: /usr/lib/hidaccel/hidaccel.bpf.o
+  - src: ./packaging/hidaccel.service
+    dst: /usr/lib/systemd/system/hidaccel.service
+  - src: ./packaging/hidaccel.desktop
+    dst: /usr/share/applications/hidaccel.desktop
+  - src: ./packaging/icone/hidaccel.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/hidaccel.svg
+  - src: ./packaging/hidaccel.conf.exemplo
+    dst: /usr/share/doc/hidaccel/hidaccel.conf.exemplo
+  - src: ./README.md
+    dst: /usr/share/doc/hidaccel/README.md
+  - src: ./LICENSE
+    dst: /usr/share/licenses/hidaccel/LICENSE
+
+scripts:
+  postinstall: ./packaging/scripts/postinstall.sh
+  preremove: ./packaging/scripts/preremove.sh
+  postremove: ./packaging/scripts/postremove.sh
+
+overrides:
+  deb:
+    depends:
+      - libc6 (>= 2.35)
+      - libxkbcommon0
+      - libfontconfig1
+      - pkexec | policykit-1
+  rpm:
+    depends:
+      - glibc
+      - libxkbcommon
+      - fontconfig
+      - polkit
+  archlinux:
+    depends:
+      - glibc
+      - libxkbcommon
+      - fontconfig
+      - polkit

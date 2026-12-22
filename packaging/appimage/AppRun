@@ -1,0 +1,5 @@
+#!/bin/sh
+# A interface usa $APPDIR para oferecer a instalação do serviço do sistema.
+APPDIR="${APPDIR:-$(dirname "$(readlink -f "$0")")}"
+export APPDIR
+exec "$APPDIR/usr/bin/hidaccel-gui" "$@"
