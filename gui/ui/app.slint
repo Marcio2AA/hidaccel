@@ -7,6 +7,12 @@ export struct Marca {
     rotulo2: string,
 }
 
+export struct PontoUi {
+    x: float,
+    y: float,
+    i: int,
+}
+
 export struct MouseItem {
     nome: string,
     id: string,
@@ -288,12 +294,20 @@ component Deslizador {
 
 component Grafico inherits Rectangle {
     in property <string> caminho;
+    in property <string> caminho-v;
     in property <string> area;
     in property <[Marca]> marcas-x;
     in property <[Marca]> marcas-y;
+    in property <[PontoUi]> pontos;
+    in property <bool> editavel;
+    in property <bool> editando-v;
     pure callback valor-em(float) -> string;
     pure callback y-em(float) -> float;
     callback tamanho(float, float);
+    callback movido(int, float, float);
+    callback solto();
+    callback novo(float, float);
+    callback apagar(int);
     background: Tema.base;
     border-radius: 12px;
     min-height: 220px;
@@ -342,6 +356,26 @@ component Grafico inherits Rectangle {
             stroke-width: 2.5px;
             fill: transparent;
         }
+        if root.caminho-v != "": Path {
+            width: plot.width;
+            height: plot.height;
+            viewbox-width: plot.width / 1px;
+            viewbox-height: plot.height / 1px;
+            commands: root.caminho-v;
+            stroke: Tema.verde;
+            stroke-width: 2px;
+            fill: transparent;
+        }
+        if root.caminho-v != "": HorizontalLayout {
+            x: 8px;
+            y: 6px;
+            spacing: 6px;
+            Rectangle { width: 14px; height: 3px; y: 7px; background: Tema.acento; }
+            Text { text: "horizontal"; color: Tema.sub; font-size: 11px; }
+            Rectangle { width: 6px; }
+            Rectangle { width: 14px; height: 3px; y: 7px; background: Tema.verde; }
+            Text { text: "vertical"; color: Tema.sub; font-size: 11px; }
+        }
         if mira.has-hover: Rectangle {
             x: mira.mouse-x;
             width: 1px;
@@ -375,7 +409,42 @@ component Grafico inherits Rectangle {
                 vertical-alignment: center;
             }
         }
-        mira := TouchArea { mouse-cursor: crosshair; }
+        mira := TouchArea {
+            mouse-cursor: crosshair;
+            double-clicked => {
+                if (root.editavel) {
+                    root.novo(self.mouse-x / plot.width, 1 - self.mouse-y / plot.height);
+                }
+            }
+        }
+        for pt in root.pontos: Rectangle {
+            x: pt.x * plot.width - 8px;
+            y: (1 - pt.y) * plot.height - 8px;
+            width: 16px;
+            height: 16px;
+            border-radius: 8px;
+            background: ta-pt.pressed ? (root.editando-v ? Tema.verde : Tema.acento) : ta-pt.has-hover ? Tema.texto : #ffffff;
+            border-width: 3px;
+            border-color: root.editando-v ? Tema.verde : Tema.acento;
+            drop-shadow-blur: 4px;
+            drop-shadow-color: #00000080;
+            ta-pt := TouchArea {
+                mouse-cursor: move;
+                pointer-event(ev) => {
+                    if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.right) {
+                        root.apagar(pt.i);
+                    }
+                    if (ev.kind == PointerEventKind.up && ev.button == PointerEventButton.left) {
+                        root.solto();
+                    }
+                }
+                moved => {
+                    if (self.pressed) {
+                        root.movido(pt.i, (parent.x + self.mouse-x) / plot.width, 1 - (parent.y + self.mouse-y) / plot.height);
+                    }
+                }
+            }
+        }
     }
     for m in root.marcas-y: Text {
         x: 0;
@@ -479,13 +548,25 @@ export component JanelaPrincipal inherits Window {
     in-out property <float> suav: 2;
     in-out property <int> dpi: 800;
     in-out property <bool> todos: true;
+    in-out property <int> cauda;
+    in-out property <int> unidade;
+    in-out property <int> metrica;
+    in-out property <float> razao-v: 1;
+    in-out property <bool> v-separada;
+    in-out property <bool> editando-v;
+    in-out property <bool> inv-x;
+    in-out property <bool> inv-y;
+    in-out property <float> rotacao;
+    in-out property <float> snap;
 
     // saída do Rust
     in property <string> versao;
     in property <string> caminho;
+    in property <string> caminho-v;
     in property <string> area;
     in property <[Marca]> marcas-x;
     in property <[Marca]> marcas-y;
+    in property <[PontoUi]> pontos;
     in property <[MouseItem]> mouses;
     in property <string> servico-texto: "verificando…";
     in property <int> servico-nivel: 1;
@@ -505,14 +586,20 @@ export component JanelaPrincipal inherits Window {
     callback parar-servico();
     callback atualizar-agora(string);
     callback tamanho-grafico(float, float);
+    callback ponto-movido(int, float, float);
+    callback ponto-solto();
+    callback ponto-novo(float, float);
+    callback ponto-apagar(int);
     pure callback valor-em(float) -> string;
     pure callback y-em(float) -> float;
 
-    property <[string]> nomes-modo: ["Linear", "Classic", "Natural", "Power"];
+    property <[string]> nomes-modo: ["Linear", "Classic", "Natural", "Power", "Pontos"];
+    property <string> un: root.unidade == 1 ? " pol/s" : " c/ms";
     property <string> dica-modo: modo == 0 ? "O ganho sobe em linha reta com a velocidade até o cap. Simples e previsível."
         : modo == 1 ? "Como o linear, mas a subida segue um expoente: começa mais suave e acelera mais forte."
         : modo == 2 ? "Sobe rápido no começo e se aproxima do limite sem quina. Ótimo para tracking."
-        : "Multiplicador = (escala × velocidade) ^ expoente, nunca abaixo do piso. Para quem gosta de sensibilidade variável forte.";
+        : modo == 3 ? "Multiplicador = (escala × velocidade) ^ expoente, nunca abaixo do piso. Para quem gosta de sensibilidade variável forte."
+        : "Curva livre por pontos de controle (estilo Custom Curve): você desenha o multiplicador no gráfico e uma spline suave liga os pontos.";
 
     VerticalLayout {
         padding: 20px;
@@ -621,9 +708,17 @@ export component JanelaPrincipal inherits Window {
                     Grafico {
                         vertical-stretch: 1;
                         caminho: root.caminho;
+                        caminho-v: root.caminho-v;
                         area: root.area;
                         marcas-x: root.marcas-x;
                         marcas-y: root.marcas-y;
+                        pontos: root.pontos;
+                        editavel: root.modo == 4;
+                        editando-v: root.editando-v;
+                        movido(i, x, y) => { root.ponto-movido(i, x, y); }
+                        solto => { root.ponto-solto(); }
+                        novo(x, y) => { root.ponto-novo(x, y); }
+                        apagar(i) => { root.ponto-apagar(i); }
                         valor-em(f) => { return root.valor-em(f); }
                         y-em(f) => { return root.y-em(f); }
                         tamanho(w, h) => { root.tamanho-grafico(w, h); }
@@ -641,7 +736,7 @@ export component JanelaPrincipal inherits Window {
                             }
                         }
                         Text {
-                            text: "só muda a escala do gráfico (m/s)";
+                            text: root.unidade == 1 ? "também converte a curva em pol/s" : "só muda a escala do gráfico (m/s)";
                             color: Tema.fraco;
                             font-size: 11px;
                             horizontal-stretch: 1;
@@ -727,10 +822,59 @@ export component JanelaPrincipal inherits Window {
                             mudou => { root.alterado(); }
                         }
                         Text { text: root.dica-modo; color: Tema.fraco; font-size: 12px; wrap: word-wrap; }
-                        Text { text: "Estilo"; color: Tema.sub; font-size: 12px; font-weight: 700; }
-                        Segmentado {
+                        if root.modo != 4: Text { text: "Estilo"; color: Tema.sub; font-size: 12px; font-weight: 700; }
+                        if root.modo != 4: Segmentado {
                             opcoes: ["Ganho (RawAccel)", "Legado"];
                             atual <=> root.estilo;
+                            mudou => { root.alterado(); }
+                        }
+                        if root.modo == 4: Rectangle {
+                            height: dica-pts.preferred-height + 16px;
+                            border-radius: 10px;
+                            background: #cba6f714;
+                            dica-pts := Text {
+                                x: 10px;
+                                width: parent.width - 20px;
+                                text: "Arraste os pontos no gráfico. Duplo clique no gráfico cria um ponto, botão direito apaga. Afastar o 1º ponto do zero funciona como offset.";
+                                color: Tema.texto;
+                                font-size: 12px;
+                                wrap: word-wrap;
+                                vertical-alignment: center;
+                            }
+                        }
+                        if root.modo == 4: Text { text: "Depois do último ponto"; color: Tema.sub; font-size: 12px; font-weight: 700; }
+                        if root.modo == 4: Segmentado {
+                            opcoes: ["Limite (reta)", "Segue a inclinação"];
+                            atual <=> root.cauda;
+                            mudou => { root.alterado(); }
+                        }
+                        if root.modo == 4: HorizontalLayout {
+                            spacing: 10px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                Text { text: "Curva vertical separada"; color: Tema.texto; font-size: 13px; font-weight: 600; }
+                                Text { text: "outra curva para o eixo Y"; color: Tema.fraco; font-size: 11px; }
+                            }
+                            Chave {
+                                ligado <=> root.v-separada;
+                                mudou(v) => {
+                                    if (!v) { root.editando-v = false; }
+                                    root.alterado();
+                                }
+                            }
+                        }
+                        if root.modo == 4 && root.v-separada: Segmentado {
+                            opcoes: ["Editar horizontal", "Editar vertical"];
+                            atual: root.editando-v ? 1 : 0;
+                            mudou(i) => {
+                                root.editando-v = i == 1;
+                                root.alterado();
+                            }
+                        }
+                        Text { text: "Unidade da velocidade"; color: Tema.sub; font-size: 12px; font-weight: 700; }
+                        Segmentado {
+                            opcoes: ["contagens/ms", "pol/s (usa o DPI)"];
+                            atual <=> root.unidade;
                             mudou => { root.alterado(); }
                         }
                         Rectangle { height: 1px; background: Tema.borda; }
@@ -746,9 +890,9 @@ export component JanelaPrincipal inherits Window {
                             valor <=> root.sens;
                             mudou => { root.alterado(); }
                         }
-                        Deslizador {
+                        if root.modo != 4: Deslizador {
                             rotulo: root.modo == 2 ? "Decaimento" : root.modo == 3 ? "Escala" : "Aceleração";
-                            extra: root.modo == 2 ? "rapidez até o limite" : root.modo == 3 ? "por contagem/ms" : "ganho por contagem/ms";
+                            extra: root.modo == 2 ? "rapidez até o limite" : root.modo == 3 ? (root.unidade == 1 ? "por pol/s" : "por contagem/ms") : (root.unidade == 1 ? "ganho por pol/s" : "ganho por contagem/ms");
                             minimo: 0;
                             maximo: 0.5;
                             passo: 0.001;
@@ -768,19 +912,19 @@ export component JanelaPrincipal inherits Window {
                             valor <=> root.expo;
                             mudou => { root.alterado(); }
                         }
-                        Deslizador {
+                        if root.modo != 4: Deslizador {
                             rotulo: "Offset";
                             extra: root.offset-ms;
                             minimo: 0;
-                            maximo: 30;
+                            maximo: root.unidade == 1 ? 100 : 30;
                             passo: 0.5;
                             casas: 1;
-                            unidade: " c/ms";
+                            unidade: root.un;
                             padrao: 0;
                             valor <=> root.offset;
                             mudou => { root.alterado(); }
                         }
-                        Deslizador {
+                        if root.modo != 4: Deslizador {
                             rotulo: root.modo == 2 ? "Limite" : root.modo == 3 ? "Piso" : "Cap";
                             extra: root.modo == 2 ? "multiplicador máximo" : root.modo == 3 ? "multiplicador mínimo" : "ganho máximo (0 = sem)";
                             minimo: 0;
@@ -802,6 +946,64 @@ export component JanelaPrincipal inherits Window {
                             unidade: " ms";
                             padrao: 2;
                             valor <=> root.suav;
+                            mudou => { root.alterado(); }
+                        }
+                        Rectangle { height: 1px; background: Tema.borda; }
+                        Text { text: "Eixos e ângulo"; color: Tema.sub; font-size: 12px; font-weight: 700; }
+                        Segmentado {
+                            opcoes: ["Euclidiana", "Independente (X e Y)"];
+                            atual <=> root.metrica;
+                            mudou => { root.alterado(); }
+                        }
+                        Text {
+                            text: root.metrica == 0 ? "A velocidade do vetor (x, y) alimenta as curvas: a diagonal acelera igual às retas."
+                                : "|x| alimenta a curva horizontal e |y| a vertical, cada eixo por si (diagonais aceleram menos).";
+                            color: Tema.fraco;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+                        Deslizador {
+                            rotulo: "Sensibilidade vertical";
+                            extra: "relativa à horizontal";
+                            minimo: 0.1;
+                            maximo: 4;
+                            passo: 0.01;
+                            casas: 2;
+                            unidade: "×";
+                            padrao: 1;
+                            valor <=> root.razao-v;
+                            mudou => { root.alterado(); }
+                        }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            Text { text: "Inverter X"; color: Tema.texto; font-size: 13px; vertical-alignment: center; horizontal-stretch: 1; }
+                            Chave { ligado <=> root.inv-x; mudou => { root.alterado(); } }
+                            Rectangle { width: 12px; }
+                            Text { text: "Inverter Y"; color: Tema.texto; font-size: 13px; vertical-alignment: center; horizontal-stretch: 1; }
+                            Chave { ligado <=> root.inv-y; mudou => { root.alterado(); } }
+                        }
+                        Deslizador {
+                            rotulo: "Rotação";
+                            extra: "corrige a pegada torta";
+                            minimo: -30;
+                            maximo: 30;
+                            passo: 0.5;
+                            casas: 1;
+                            unidade: "°";
+                            padrao: 0;
+                            valor <=> root.rotacao;
+                            mudou => { root.alterado(); }
+                        }
+                        Deslizador {
+                            rotulo: "Angle snapping";
+                            extra: "trava perto dos eixos (0 = desligado)";
+                            minimo: 0;
+                            maximo: 30;
+                            passo: 0.5;
+                            casas: 1;
+                            unidade: "°";
+                            padrao: 0;
+                            valor <=> root.snap;
                             mudou => { root.alterado(); }
                         }
                     }

@@ -5,7 +5,7 @@
 ligado = sim
 # mouses: * = todos; ou vendor:product em hex (373b:11fe), ou fabricante inteiro (373b:*)
 dispositivos = *
-# modo: linear | classic | natural | power | desligado
+# modo: linear | classic | natural | power | pontos | desligado
 modo = linear
 # estilo: ganho (como o RawAccel) | legado
 estilo = ganho
@@ -20,3 +20,24 @@ offset = 3
 cap = 1.5
 # suavização da velocidade medida, em ms
 suavizacao_ms = 2.0
+
+# --- curva por pontos (modo = pontos), estilo Custom Curve ---
+# velocidade:multiplicador, até 64 pontos, ligados por spline suave
+#pontos = 0:1 6:1 20:1.4 45:1.7
+# curva própria do eixo vertical (igual = usa a horizontal)
+#pontos_v = igual
+# depois do último ponto: limite (reta) | alinhar (segue a inclinação)
+#cauda = limite
+
+# --- unidade e eixos ---
+# cms (contagens/ms) | pols (polegadas/s, usa o dpi abaixo)
+#unidade = cms
+#dpi = 800
+# euclidiana | independente (|x| na curva H, |y| na V)
+#metrica = euclidiana
+#sensibilidade_v = 1.0
+#inverter_x = nao
+#inverter_y = nao
+# graus
+#rotacao = 0
+#snapping = 0

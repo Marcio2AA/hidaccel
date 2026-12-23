@@ -102,7 +102,7 @@ Everything can be set from the interface or by hand in `~/.config/hidaccel/hidac
 |---|---|
 | `ligado` (enabled) | `sim` (yes) applies the curve; `nao` (no) detaches the program from every mouse |
 | `dispositivos` (devices) | `*` for all mice, or a list of hex `vendor:product` IDs (`373b:11fe`), or a whole vendor (`373b:*`) |
-| `modo` (mode) | `linear`, `classic`, `natural`, `power` or `desligado` (off) |
+| `modo` (mode) | `linear`, `classic`, `natural`, `power`, `pontos` (points) or `desligado` (off) |
 | `estilo` (style) | `ganho` (gain, RawAccel's default): the curve describes the **gain**, and output speed is its integral. `legado` (legacy): the curve is the **multiplier** itself |
 | `sensibilidade` (sensitivity) | overall multiplier, applied on top of the curve |
 | `aceleracao` (acceleration) | linear/classic: how much the gain rises per count/ms · natural: decay rate toward the limit · power: scale |
@@ -110,7 +110,16 @@ Everything can be set from the interface or by hand in `~/.config/hidaccel/hidac
 | `offset` | speed (counts/ms) below which there is no acceleration, keeping fine aim 1:1 |
 | `cap` | linear/classic: maximum gain · natural: limit · power: floor · `0` = no cap |
 | `suavizacao_ms` (smoothing) | speed averaging window in ms (0 = none). 1–3 ms is usually ideal at 1000–8000 Hz |
-| `dpi` | used only by the interface, to show the axis in m/s |
+| `dpi` | mouse DPI: converts the curve when `unidade = pols` and gives the m/s scale in the interface |
+| `pontos` (points) | points mode: list of `speed:multiplier` (up to 64), e.g. `0:1 6:1 20:1.4 45:1.7` |
+| `pontos_v` | separate vertical curve in points mode; `igual` (same) = use the horizontal one |
+| `cauda` (tail) | after the last point: `limite` (flat) or `alinhar` (follows the spline's slope) |
+| `unidade` (unit) | curve speed in `cms` (counts/ms) or `pols` (inches/s, DPI-independent) |
+| `metrica` (metric) | `euclidiana`: the vector's speed feeds the curves · `independente`: \|x\| feeds the horizontal curve and \|y\| the vertical one |
+| `sensibilidade_v` | vertical sensitivity relative to horizontal (1 = same) |
+| `inverter_x`, `inverter_y` | `sim` inverts the axis |
+| `rotacao` (rotation) | rotates movement in degrees (−180 to 180), to fix a tilted grip |
+| `snapping` | angle snapping in degrees (0 = off): movement closer to an axis than this becomes straight |
 
 ### Units
 
@@ -130,8 +139,13 @@ At 800 DPI, moving the mouse at 1 m/s gives ~31 c/ms. At 1600 DPI, the same hand
 | classic | `1 + (aceleracao·x)^(expoente−1)`, capped at `cap` |
 | natural | `limit − (limit−1)·e^(−aceleracao·x)` |
 | power | `(aceleracao·v)^expoente`, never below the floor |
+| pontos | monotone cubic spline (Fritsch–Carlson) through the points: it passes through all of them without overshooting; below the first point its value holds (offset) |
 
-The final result is multiplied by `sensibilidade`.
+The final result is multiplied by `sensibilidade` (and, on the Y axis, also by `sensibilidade_v`).
+
+### Features inspired by Custom Curve
+
+The `pontos` mode and the axis options follow Custom Curve's core features (Grady Interface Solutions, Windows): a free curve from control points with a spline, flat or aligned tail, separate horizontal and vertical curves, Euclidean or independent metric, speed in in/s, axis inversion, rotation and angle snapping. Hand-acceleration modulation, Dimension, Bias, per-app profiles and the histogram were left out.
 
 ## Games and anti-cheat
 
@@ -170,7 +184,7 @@ sudo rm -r /usr/local/lib/hidaccel
 
 ## Tests
 
-`tests/teste-uhid.py` creates a virtual mouse (uhid) with exact speeds and checks the evdev output against the curve. It covers linear, cap, directions, diagonal, live config changes, turning it off and running without a config. It needs root:
+`tests/teste-uhid.py` creates a virtual mouse (uhid) with exact speeds and checks the evdev output against the curve. It covers linear, cap, directions, diagonal, independent metric, points (with tail and in/s), vertical sensitivity and curve, inversion, rotation, snapping, live config changes, turning it off and running without a config. It needs root:
 
 ```bash
 make -C daemon && sudo python3 -I tests/teste-uhid.py daemon/hidaccel daemon/hidaccel.bpf.o

@@ -1,5 +1,15 @@
 Aceleração de mouse estilo RawAccel para Linux, aplicada no kernel via HID-BPF — funciona no desktop e dentro dos jogos (inclusive pelo Proton).
 
+### Novidades da 1.1.0 — recursos do Custom Curve
+
+- **Modo Pontos:** desenhe a curva no gráfico com até 64 pontos de controle, ligados por uma spline suave que não passa dos pontos. Arrastar move, duplo clique cria, botão direito apaga. Depois do último ponto, a curva fica reta ou segue a inclinação.
+- **Curva vertical separada** e **sensibilidade vertical**.
+- **Métrica euclidiana ou independente** (cada eixo com a sua velocidade e a sua curva).
+- **Velocidade em pol/s**, para a curva valer igual em qualquer DPI.
+- **Inverter X/Y, rotação e angle snapping**, aplicados no kernel junto com a curva.
+
+Atualize o serviço e a interface juntos: a interface 1.1.0 grava opções que o serviço 1.0.0 não conhece.
+
 ### Qual arquivo baixar
 
 | Sistema | Arquivo | Instalar |

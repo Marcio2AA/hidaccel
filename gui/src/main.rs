@@ -7,7 +7,7 @@ mod sistema;
 use conf::Conf;
 use curva::{Modo, Parametros};
 use sistema::Servico;
-use slint::{ModelRc, SharedString, VecModel};
+use slint::{Model, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -27,6 +27,12 @@ struct App {
     tam: (f64, f64),
     erro_salvar: Option<String>,
     msg_acao: Option<String>,
+    /// arrastando um ponto: a escala do gráfico fica parada
+    arrastando: bool,
+    /// editando a curva vertical (modo pontos com curva vertical separada)
+    editando_v: bool,
+    /// modelo fixo dos pontos: recriá-lo destruiria o ponto que está sendo arrastado
+    modelo_pontos: Rc<VecModel<PontoUi>>,
 }
 
 /// número com vírgula decimal (pt-BR)
@@ -50,6 +56,15 @@ fn para_ui(ui: &JanelaPrincipal, c: &Conf) {
     ui.set_cap(c.p.cap as f32);
     ui.set_suav(c.suav as f32);
     ui.set_dpi(c.dpi);
+    ui.set_cauda(if c.p.cauda_alinhar { 1 } else { 0 });
+    ui.set_unidade(if c.p.pol_s { 1 } else { 0 });
+    ui.set_metrica(if c.indep { 1 } else { 0 });
+    ui.set_razao_v(c.p.razao_v as f32);
+    ui.set_v_separada(!c.p.pontos_v.is_empty());
+    ui.set_inv_x(c.inv_x);
+    ui.set_inv_y(c.inv_y);
+    ui.set_rotacao(c.rotacao as f32);
+    ui.set_snap(c.snap as f32);
 }
 
 fn de_ui(ui: &JanelaPrincipal, antes: &Conf) -> Conf {
@@ -63,16 +78,70 @@ fn de_ui(ui: &JanelaPrincipal, antes: &Conf) -> Conf {
         lista: antes.lista.clone(),
         p: Parametros {
             modo: Modo::de_indice(ui.get_modo()),
-            ganho: ui.get_estilo() == 0,
+            // no modo pontos os pontos são o próprio multiplicador (como no Custom Curve)
+            ganho: ui.get_estilo() == 0 && ui.get_modo() != Modo::Pontos.indice(),
             sens: r(ui.get_sens(), 3),
             acel: r(ui.get_acel(), 4),
             expo: r(ui.get_expo(), 2),
             offset: r(ui.get_offset(), 2),
             cap: r(ui.get_cap(), 2),
+            pontos: antes.p.pontos.clone(),
+            pontos_v: if ui.get_v_separada() { antes.p.pontos_v.clone() } else { vec![] },
+            cauda_alinhar: ui.get_cauda() == 1,
+            pol_s: ui.get_unidade() == 1,
+            dpi: ui.get_dpi() as f64,
+            razao_v: r(ui.get_razao_v(), 2),
         },
         suav: r(ui.get_suav(), 1),
         dpi: ui.get_dpi(),
+        indep: ui.get_metrica() == 1,
+        inv_x: ui.get_inv_x(),
+        inv_y: ui.get_inv_y(),
+        rotacao: r(ui.get_rotacao(), 1),
+        snap: r(ui.get_snap(), 1),
     }
+}
+
+/// transições que mexem em mais de um valor: troca de unidade, entrada no modo pontos,
+/// curva vertical separada. Devolve true se a interface precisa ser reescrita.
+fn ajustar_transicoes(antes: &Conf, c: &mut Conf, xmax: f64) -> bool {
+    let mut mudou = false;
+    if c.p.pol_s != antes.p.pol_s {
+        // mesma curva física: só troca a escala (como o "auto-rescale" do Custom Curve)
+        let k = 1000.0 / c.dpi.max(1) as f64;
+        let mul = if c.p.pol_s { k } else { 1.0 / k };
+        let red = |v: f64, casas: i32| {
+            let q = 10f64.powi(casas);
+            (v * q).round() / q
+        };
+        c.p.offset = red(c.p.offset * mul, 2);
+        c.p.acel = red(c.p.acel / mul, 4);
+        for l in [&mut c.p.pontos, &mut c.p.pontos_v] {
+            for pt in l.iter_mut() {
+                pt.0 = red(pt.0 * mul, 2);
+            }
+        }
+        mudou = true;
+    }
+    if c.p.modo == Modo::Pontos && antes.p.modo != Modo::Pontos {
+        // os pontos começam copiando a curva que estava valendo
+        if c.p.pontos.len() <= 1 {
+            let fu = c.p.fator_unidade();
+            let sens = antes.p.sens.max(1e-6);
+            c.p.pontos = [0.0, 0.08, 0.18, 0.32, 0.5, 0.75]
+                .iter()
+                .map(|f| {
+                    let v = f * xmax;
+                    let m = curva::multiplicador(&antes.p, v, false) / sens;
+                    (((v * fu) * 100.0).round() / 100.0, (m * 1000.0).round() / 1000.0)
+                })
+                .collect();
+            c.p.pontos.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-6);
+        }
+        c.p.ganho = false; // como no Custom Curve, os pontos são o multiplicador
+        mudou = true;
+    }
+    mudou
 }
 
 /// passo "bonito" (1, 2, 5 × 10^n) para as marcas do eixo
@@ -86,24 +155,63 @@ fn passo_bonito(alvo: f64) -> f64 {
     10.0 * e
 }
 
-fn atualizar_curva(ui: &JanelaPrincipal, app: &mut App) {
-    let c = &app.conf;
-    // eixo x: até ~2 m/s no DPI escolhido
-    let xmax = passo_bonito(c.dpi as f64 * 2.0 / 25.4 / 5.0) * 5.0;
-    let am = curva::amostras(&c.p, xmax, N_PONTOS);
-    let maior = am.iter().cloned().fold(0.0, f64::max);
-    let ystep = if maior <= 1.8 { 0.25 } else if maior <= 4.0 { 0.5 } else { passo_bonito(maior / 5.0) };
-    let ymax = ((maior * 1.12) / ystep).ceil().max(1.0) * ystep;
-    let ymax = ymax.max(1.5);
-
-    let (w, h) = app.tam;
-    let mut cam = String::with_capacity(N_PONTOS * 16);
+fn caminho_de(am: &[f64], ymax: f64, w: f64, h: f64) -> String {
+    let mut cam = String::with_capacity(am.len() * 16);
     for (i, m) in am.iter().enumerate() {
-        let x = i as f64 / (N_PONTOS - 1) as f64 * w;
+        let x = i as f64 / (am.len() - 1) as f64 * w;
         let y = h - (m / ymax).min(1.0) * h;
         cam += &format!("{} {:.1} {:.1} ", if i == 0 { "M" } else { "L" }, x, y);
     }
+    cam
+}
+
+fn atualizar_curva(ui: &JanelaPrincipal, app: &mut App) {
+    let c = &app.conf;
+    let separada = c.p.vertical_separada();
+    if !(c.p.modo == Modo::Pontos && !c.p.pontos_v.is_empty()) {
+        app.editando_v = false;
+    }
+    // eixo x: até ~2 m/s no DPI escolhido
+    let xmax = if app.arrastando { app.xmax } else { passo_bonito(c.dpi as f64 * 2.0 / 25.4 / 5.0) * 5.0 };
+    let am = curva::amostras(&c.p, xmax, N_PONTOS, false);
+    let am_v = if separada { curva::amostras(&c.p, xmax, N_PONTOS, true) } else { vec![] };
+    let maior = am.iter().chain(am_v.iter()).cloned().fold(0.0, f64::max);
+    let ystep = if maior <= 1.8 { 0.25 } else if maior <= 4.0 { 0.5 } else { passo_bonito(maior / 5.0) };
+    let ymax = if app.arrastando {
+        app.ymax
+    } else {
+        (((maior * 1.12) / ystep).ceil().max(1.0) * ystep).max(1.5)
+    };
+    let ystep = if app.arrastando { passo_bonito(ymax / 6.0) } else { ystep };
+
+    let (w, h) = app.tam;
+    let cam = caminho_de(&am, ymax, w, h);
     let area = format!("{cam}L {w:.1} {h:.1} L 0 {h:.1} Z");
+    ui.set_caminho_v(if separada { caminho_de(&am_v, ymax, w, h).into() } else { SharedString::new() });
+
+    // pontos de controle da curva em edição
+    let mut pts = vec![];
+    if c.p.modo == Modo::Pontos {
+        let vert = app.editando_v;
+        let fu = c.p.fator_unidade();
+        let sens = c.p.sens * if vert { c.p.razao_v } else { 1.0 };
+        for (i, (x, y)) in c.p.pontos_de(vert).iter().enumerate() {
+            let fx = x / fu / xmax;
+            if fx <= 1.02 {
+                pts.push(PontoUi { x: fx as f32, y: ((y * sens) / ymax).min(1.0) as f32, i: i as i32 });
+            }
+        }
+    }
+    if app.modelo_pontos.row_count() == pts.len() {
+        for (i, p) in pts.into_iter().enumerate() {
+            if app.modelo_pontos.row_data(i).as_ref() != Some(&p) {
+                app.modelo_pontos.set_row_data(i, p);
+            }
+        }
+    } else {
+        app.modelo_pontos.set_vec(pts);
+    }
+    ui.set_editando_v(app.editando_v);
 
     let mut mx = vec![];
     let xs = xmax / 5.0;
@@ -126,17 +234,20 @@ fn atualizar_curva(ui: &JanelaPrincipal, app: &mut App) {
     ui.set_marcas_x(ModelRc::new(VecModel::from(mx)));
     ui.set_marcas_y(ModelRc::new(VecModel::from(my)));
 
-    let a1 = curva::multiplicador(&c.p, c.dpi as f64 / 25.4);
+    let a1 = curva::multiplicador(&c.p, c.dpi as f64 / 25.4, false);
+    let v1 = if separada { format!(" (V ×{})", num(curva::multiplicador(&c.p, c.dpi as f64 / 25.4, true), 2)) } else { String::new() };
     ui.set_resumo(
         format!(
-            "{} · {} · ×{} a 1 m/s",
+            "{} · {} · ×{}{} a 1 m/s",
             c.p.modo.nome(),
             if c.p.ganho { "ganho" } else { "legado" },
-            num(a1, 2)
+            num(a1, 2),
+            v1
         )
         .into(),
     );
-    ui.set_offset_ms(format!("≈ {} m/s a {} DPI", num(ms_de(c.p.offset, c.dpi), 2), c.dpi).into());
+    let off_cms = c.p.offset / c.p.fator_unidade();
+    ui.set_offset_ms(format!("≈ {} m/s a {} DPI", num(ms_de(off_cms, c.dpi), 2), c.dpi).into());
     app.xmax = xmax;
     app.ymax = ymax;
     app.amostras = am;
@@ -245,6 +356,7 @@ fn marcado(lista: &[String], vidpid: &str) -> bool {
 fn aplicar_preset(c: &mut Conf, i: i32) {
     // valores pensados para 800 DPI, convertidos para o DPI atual
     let k = c.dpi.max(1) as f64 / 800.0;
+    let anterior = c.p.clone();
     let (modo, acel, expo, off, cap) = match i {
         1 => (Modo::Natural, 0.06, 2.0, 3.0, 1.5),
         2 => (Modo::Classic, 0.03, 2.5, 2.0, 2.5),
@@ -252,7 +364,18 @@ fn aplicar_preset(c: &mut Conf, i: i32) {
         _ => (Modo::Linear, 0.02, 2.0, 3.0, 1.5),
     };
     let acel = if modo == Modo::Power { acel } else { acel / k };
-    c.p = Parametros { modo, ganho: true, sens: c.p.sens, acel: (acel * 10000.0).round() / 10000.0, expo, offset: (off * k * 2.0).round() / 2.0, cap };
+    c.p = Parametros {
+        modo,
+        ganho: true,
+        sens: c.p.sens,
+        acel: (acel * 10000.0).round() / 10000.0,
+        expo,
+        offset: (off * k * 2.0).round() / 2.0,
+        cap,
+        pol_s: false,
+        dpi: c.dpi as f64,
+        ..anterior
+    };
     c.suav = 2.0;
 }
 
@@ -275,7 +398,11 @@ fn main() -> Result<(), slint::PlatformError> {
         tam: (1000.0, 500.0),
         erro_salvar: None,
         msg_acao: None,
+        arrastando: false,
+        editando_v: false,
+        modelo_pontos: Rc::new(VecModel::default()),
     }));
+    ui.set_pontos(ModelRc::from(app.borrow().modelo_pontos.clone()));
     ui.set_versao(format!("v{}", env!("CARGO_PKG_VERSION")).into());
     {
         let mut a = app.borrow_mut();
@@ -316,7 +443,98 @@ fn main() -> Result<(), slint::PlatformError> {
         move || {
             let ui = weak.unwrap();
             let mut a = app.borrow_mut();
-            a.conf = de_ui(&ui, &a.conf);
+            let antes = a.conf.clone();
+            let mut c = de_ui(&ui, &antes);
+            if ui.get_v_separada() && c.p.pontos_v.is_empty() {
+                c.p.pontos_v = c.p.pontos.clone();
+            }
+            if ajustar_transicoes(&antes, &mut c, a.xmax) {
+                para_ui(&ui, &c);
+            }
+            a.conf = c;
+            a.editando_v = ui.get_editando_v();
+            atualizar_curva(&ui, &mut a);
+            drop(a);
+            agendar();
+        }
+    });
+
+    // edição dos pontos no gráfico
+    ui.on_ponto_movido({
+        let app = app.clone();
+        let weak = ui.as_weak();
+        let agendar = agendar.clone();
+        move |i, fx, fy| {
+            let ui = weak.unwrap();
+            let mut a = app.borrow_mut();
+            a.arrastando = true;
+            let (xmax, ymax, vert) = (a.xmax, a.ymax, a.editando_v);
+            let p = &mut a.conf.p;
+            let fu = p.fator_unidade();
+            let sens = (p.sens * if vert { p.razao_v } else { 1.0 }).max(1e-6);
+            let l = if vert { &mut p.pontos_v } else { &mut p.pontos };
+            let i = i as usize;
+            if i >= l.len() {
+                return;
+            }
+            let folga = xmax * fu * 0.004;
+            let lo = if i > 0 { l[i - 1].0 + folga } else { 0.0 };
+            let hi = if i + 1 < l.len() { l[i + 1].0 - folga } else { f64::MAX };
+            let x = (fx.clamp(0.0, 1.0) as f64 * xmax * fu).clamp(lo, hi);
+            let y = (fy.clamp(0.0, 1.0) as f64 * ymax / sens).clamp(0.0, 100.0);
+            l[i] = ((x * 100.0).round() / 100.0, (y * 1000.0).round() / 1000.0);
+            atualizar_curva(&ui, &mut a);
+            drop(a);
+            agendar();
+        }
+    });
+    ui.on_ponto_solto({
+        let app = app.clone();
+        let weak = ui.as_weak();
+        move || {
+            let ui = weak.unwrap();
+            let mut a = app.borrow_mut();
+            a.arrastando = false;
+            atualizar_curva(&ui, &mut a);
+        }
+    });
+    ui.on_ponto_novo({
+        let app = app.clone();
+        let weak = ui.as_weak();
+        let agendar = agendar.clone();
+        move |fx, fy| {
+            let ui = weak.unwrap();
+            let mut a = app.borrow_mut();
+            let (xmax, ymax, vert) = (a.xmax, a.ymax, a.editando_v);
+            let p = &mut a.conf.p;
+            let fu = p.fator_unidade();
+            let sens = (p.sens * if vert { p.razao_v } else { 1.0 }).max(1e-6);
+            let l = if vert { &mut p.pontos_v } else { &mut p.pontos };
+            let x = ((fx.clamp(0.0, 1.0) as f64 * xmax * fu) * 100.0).round() / 100.0;
+            let y = ((fy.clamp(0.0, 1.0) as f64 * ymax / sens).min(100.0) * 1000.0).round() / 1000.0;
+            if l.len() >= 64 || l.iter().any(|pt| (pt.0 - x).abs() < xmax * fu * 0.01) {
+                return;
+            }
+            l.push((x, y));
+            l.sort_by(|a, b| a.0.total_cmp(&b.0));
+            atualizar_curva(&ui, &mut a);
+            drop(a);
+            agendar();
+        }
+    });
+    ui.on_ponto_apagar({
+        let app = app.clone();
+        let weak = ui.as_weak();
+        let agendar = agendar.clone();
+        move |i| {
+            let ui = weak.unwrap();
+            let mut a = app.borrow_mut();
+            let vert = a.editando_v;
+            let l = if vert { &mut a.conf.p.pontos_v } else { &mut a.conf.p.pontos };
+            if l.len() <= 1 || i as usize >= l.len() {
+                return;
+            }
+            l.remove(i as usize);
             atualizar_curva(&ui, &mut a);
             drop(a);
             agendar();
@@ -394,8 +612,11 @@ fn main() -> Result<(), slint::PlatformError> {
         move |f| {
             let a = app.borrow();
             let v = f as f64 * a.xmax;
-            let m = curva::multiplicador(&a.conf.p, v);
-            format!("{} c/ms · {} m/s → ×{}", num(v, 1), num(ms_de(v, a.conf.dpi), 2), num(m, 3)).into()
+            let p = &a.conf.p;
+            let m = curva::multiplicador(p, v, false);
+            let un = if p.pol_s { format!(" · {} pol/s", num(v * p.fator_unidade(), 1)) } else { String::new() };
+            let mv = if p.vertical_separada() { format!(" · V ×{}", num(curva::multiplicador(p, v, true), 3)) } else { String::new() };
+            format!("{} c/ms{} · {} m/s → ×{}{}", num(v, 1), un, num(ms_de(v, a.conf.dpi), 2), num(m, 3), mv).into()
         }
     });
 

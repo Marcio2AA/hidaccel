@@ -101,7 +101,7 @@ Tudo pode ser ajustado pela interface ou à mão em `~/.config/hidaccel/hidaccel
 |---|---|
 | `ligado` | `sim` aplica a curva; `nao` solta o programa de todos os mouses |
 | `dispositivos` | `*` para todos os mouses, ou uma lista de `vendor:product` em hex (`373b:11fe`), ou o fabricante inteiro (`373b:*`) |
-| `modo` | `linear`, `classic`, `natural`, `power` ou `desligado` |
+| `modo` | `linear`, `classic`, `natural`, `power`, `pontos` ou `desligado` |
 | `estilo` | `ganho`, como o padrão do RawAccel: a curva descreve o **ganho**, e a velocidade de saída é a integral dele. `legado`: a curva é o **multiplicador** direto |
 | `sensibilidade` | multiplicador geral, aplicado em cima da curva |
 | `aceleracao` | linear/classic: quanto o ganho sobe por contagem/ms · natural: rapidez até o limite · power: escala |
@@ -109,7 +109,16 @@ Tudo pode ser ajustado pela interface ou à mão em `~/.config/hidaccel/hidaccel
 | `offset` | velocidade (contagens/ms) abaixo da qual não há aceleração: a mira fina fica 1:1 |
 | `cap` | linear/classic: ganho máximo · natural: limite · power: piso · `0` = sem cap |
 | `suavizacao_ms` | janela da média da velocidade (0 = sem). 1–3 ms costuma ser o ideal a 1000–8000 Hz |
-| `dpi` | usado só pela interface, para mostrar o eixo em m/s |
+| `dpi` | DPI do mouse: converte a curva quando `unidade = pols` e dá a escala em m/s na interface |
+| `pontos` | modo pontos: lista `velocidade:multiplicador` (até 64), ex. `0:1 6:1 20:1.4 45:1.7` |
+| `pontos_v` | curva própria do eixo vertical no modo pontos; `igual` = usa a horizontal |
+| `cauda` | depois do último ponto: `limite` (reta) ou `alinhar` (segue a inclinação da spline) |
+| `unidade` | velocidade da curva em `cms` (contagens/ms) ou `pols` (polegadas/s, independe do DPI) |
+| `metrica` | `euclidiana`: a velocidade do vetor alimenta as curvas · `independente`: \|x\| vai na curva horizontal e \|y\| na vertical |
+| `sensibilidade_v` | sensibilidade vertical relativa à horizontal (1 = igual) |
+| `inverter_x`, `inverter_y` | `sim` inverte o eixo |
+| `rotacao` | gira o movimento em graus (−180 a 180), para corrigir pegada torta |
+| `snapping` | angle snapping em graus (0 = desligado): movimentos mais perto de um eixo que isso viram retos |
 
 ### Unidades
 
@@ -129,8 +138,13 @@ A 800 DPI, mover o mouse a 1 m/s dá ~31 c/ms. A 1600 DPI, a mesma mão dá ~63 
 | classic | `1 + (aceleracao·x)^(expoente−1)`, limitado ao `cap` |
 | natural | `limite − (limite−1)·e^(−aceleracao·x)` |
 | power | `(aceleracao·v)^expoente`, nunca abaixo do piso |
+| pontos | spline cúbica monotônica (Fritsch–Carlson) pelos pontos: passa por todos sem ultrapassá-los; antes do 1º ponto vale o valor dele (offset) |
 
-O resultado final é multiplicado pela `sensibilidade`.
+O resultado final é multiplicado pela `sensibilidade` (e, no eixo Y, também pela `sensibilidade_v`).
+
+### Recursos inspirados no Custom Curve
+
+O modo `pontos` e as opções de eixo seguem as funções principais do Custom Curve (Grady Interface Solutions, Windows): curva livre por pontos de controle com spline, cauda reta ou alinhada, curvas horizontal e vertical separadas, métrica euclidiana ou independente, velocidade em pol/s, inverter eixos, rotação e angle snapping. Ficaram de fora a modulação pela aceleração da mão, Dimension, Bias, perfis por aplicativo e o histograma.
 
 ## Jogos e anti-cheat
 
@@ -168,7 +182,7 @@ sudo rm -r /usr/local/lib/hidaccel
 
 ## Testes
 
-`tests/teste-uhid.py` cria um mouse virtual (uhid) com velocidades exatas e confere a saída no evdev contra a curva. Os casos cobertos são: linear, cap, direções, diagonal, troca de config ao vivo, desligar e ficar sem config. Precisa de root:
+`tests/teste-uhid.py` cria um mouse virtual (uhid) com velocidades exatas e confere a saída no evdev contra a curva. Os casos cobertos são: linear, cap, direções, diagonal, métrica independente, pontos (com cauda e pol/s), sensibilidade e curva vertical, inverter, rotação, snapping, troca de config ao vivo, desligar e ficar sem config. Precisa de root:
 
 ```bash
 make -C daemon && sudo python3 -I tests/teste-uhid.py daemon/hidaccel daemon/hidaccel.bpf.o

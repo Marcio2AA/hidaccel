@@ -29,13 +29,21 @@
 #define ESTADO_DIR "/run/hidaccel"
 #define ESTADO_ARQ ESTADO_DIR "/estado"
 #ifndef HA_VERSAO
-#define HA_VERSAO "1.0.0"
+#define HA_VERSAO "1.1.0"
 #endif
 
 /* ------------------------------------------------------------ config */
 
-enum modo { M_DESLIGADO, M_LINEAR, M_CLASSIC, M_NATURAL, M_POWER };
-static const char *nomes_modo[] = { "desligado", "linear", "classic", "natural", "power" };
+enum modo { M_DESLIGADO, M_LINEAR, M_CLASSIC, M_NATURAL, M_POWER, M_PONTOS };
+static const char *nomes_modo[] = { "desligado", "linear", "classic", "natural", "power", "pontos" };
+#define N_MODOS 6
+#define MAX_PONTOS 64
+
+/* curva por pontos de controle (estilo Custom Curve): spline cúbica monotônica */
+struct pontos {
+	int n;
+	double x[MAX_PONTOS], y[MAX_PONTOS], t[MAX_PONTOS]; /* t = tangente em cada ponto */
+};
 
 struct conf {
 	char disp[16][16];
@@ -44,6 +52,14 @@ struct conf {
 	enum modo modo;
 	int ganho;         /* 1 = estilo "gain" do RawAccel, 0 = legado */
 	double sens, acel, expo, offset, cap, suav_ms;
+	struct pontos ph, pv; /* curva horizontal e vertical (pv.n == 0: usa a horizontal) */
+	int cauda_alinhar;    /* depois do último ponto: 0 = limite (reta), 1 = segue a inclinação */
+	int pol_s;            /* curva em polegadas/s em vez de contagens/ms */
+	double dpi;
+	int indep;            /* métrica independente (|x| e |y| separados) */
+	double razao_v;       /* sensibilidade vertical relativa */
+	int inv_x, inv_y;
+	double rotacao, snap; /* graus */
 };
 
 static void conf_padrao(struct conf *c)
@@ -60,6 +76,83 @@ static void conf_padrao(struct conf *c)
 	c->offset = 0.0;
 	c->cap = 2.0;
 	c->suav_ms = 2.0;
+	c->dpi = 800;
+	c->razao_v = 1.0;
+}
+
+/* tangentes de Fritsch–Carlson: a spline passa pelos pontos sem passar do ponto */
+static void pontos_preparar(struct pontos *p)
+{
+	int n = p->n;
+	double d[MAX_PONTOS];
+	if (n < 2) { if (n == 1) p->t[0] = 0; return; }
+	for (int i = 0; i < n - 1; i++) d[i] = (p->y[i + 1] - p->y[i]) / (p->x[i + 1] - p->x[i]);
+	p->t[0] = d[0];
+	p->t[n - 1] = d[n - 2];
+	for (int i = 1; i < n - 1; i++)
+		p->t[i] = (d[i - 1] * d[i] <= 0) ? 0 : (d[i - 1] + d[i]) / 2;
+	for (int i = 0; i < n - 1; i++) {
+		if (d[i] == 0) { p->t[i] = p->t[i + 1] = 0; continue; }
+		double a = p->t[i] / d[i], b = p->t[i + 1] / d[i], h = a * a + b * b;
+		if (h > 9) { double k = 3 / sqrt(h); p->t[i] = k * a * d[i]; p->t[i + 1] = k * b * d[i]; }
+	}
+}
+
+static double pontos_avaliar(const struct pontos *p, int alinhar, double u)
+{
+	int n = p->n;
+	if (n <= 0) return 1.0;
+	if (n == 1 || u <= p->x[0]) return p->y[0];
+	if (u >= p->x[n - 1]) {
+		if (!alinhar) return p->y[n - 1];
+		double r = p->y[n - 1] + p->t[n - 1] * (u - p->x[n - 1]);
+		return r > 0 ? r : 0;
+	}
+	int a = 0, b = n - 1;
+	while (b - a > 1) { int m = (a + b) / 2; if (p->x[m] <= u) a = m; else b = m; }
+	double h = p->x[b] - p->x[a], s = (u - p->x[a]) / h, s2 = s * s, s3 = s2 * s;
+	double r = (2 * s3 - 3 * s2 + 1) * p->y[a] + (s3 - 2 * s2 + s) * h * p->t[a]
+		 + (-2 * s3 + 3 * s2) * p->y[b] + (s3 - s2) * h * p->t[b];
+	return r > 0 ? r : 0;
+}
+
+static int cmp_dbl2(const void *a, const void *b)
+{
+	const double *x = a, *y = b;
+	return (x[0] > y[0]) - (x[0] < y[0]);
+}
+
+/* "0:1 10:1.2 30:1.5" → pontos ordenados */
+static int pontos_ler(char *v, struct pontos *p, char *erro, size_t nerro)
+{
+	double par[MAX_PONTOS][2];
+	int n = 0;
+	for (char *t = strtok(v, " ,;"); t; t = strtok(NULL, " ,;")) {
+		char *dp = strchr(t, ':'), *f1, *f2;
+		if (!dp) { snprintf(erro, nerro, "ponto '%s' sem ':' (use velocidade:multiplicador)", t); return -1; }
+		*dp = 0;
+		double x = strtod(t, &f1), y = strtod(dp + 1, &f2);
+		if (f1 == t || *f1 || f2 == dp + 1 || *f2) { snprintf(erro, nerro, "ponto inválido '%s:%s'", t, dp + 1); return -1; }
+		if (x < 0 || y < 0 || y > 100) { snprintf(erro, nerro, "ponto %g:%g fora do limite (x ≥ 0, 0 ≤ y ≤ 100)", x, y); return -1; }
+		if (n >= MAX_PONTOS) { snprintf(erro, nerro, "no máximo %d pontos", MAX_PONTOS); return -1; }
+		par[n][0] = x; par[n][1] = y; n++;
+	}
+	if (!n) { snprintf(erro, nerro, "lista de pontos vazia"); return -1; }
+	qsort(par, n, sizeof par[0], cmp_dbl2);
+	for (int i = 1; i < n; i++)
+		if (par[i][0] - par[i - 1][0] < 1e-6) { snprintf(erro, nerro, "dois pontos com a mesma velocidade (%g)", par[i][0]); return -1; }
+	p->n = n;
+	for (int i = 0; i < n; i++) { p->x[i] = par[i][0]; p->y[i] = par[i][1]; }
+	pontos_preparar(p);
+	return 0;
+}
+
+static int ler_bool(const char *v, int *out)
+{
+	if (!strcasecmp(v, "sim") || !strcmp(v, "1") || !strcasecmp(v, "true")) *out = 1;
+	else if (!strcasecmp(v, "nao") || !strcasecmp(v, "não") || !strcmp(v, "0") || !strcasecmp(v, "false")) *out = 0;
+	else return -1;
+	return 0;
 }
 
 static char *aparar(char *s)
@@ -97,13 +190,29 @@ static int conf_ler(const char *arq, struct conf *c, char *erro, size_t nerro)
 				snprintf(c->disp[c->ndisp++], sizeof c->disp[0], "%s", t);
 		} else if (!strcmp(k, "modo")) {
 			int ok = 0;
-			for (int i = 0; i < 5; i++)
+			for (int i = 0; i < N_MODOS; i++)
 				if (!strcasecmp(v, nomes_modo[i])) { c->modo = i; ok = 1; }
 			if (!ok) { snprintf(erro, nerro, "linha %d: modo '%s' desconhecido", n, v); fclose(f); return -1; }
-		} else if (!strcmp(k, "ligado")) {
-			if (!strcasecmp(v, "sim") || !strcmp(v, "1") || !strcasecmp(v, "true")) c->ligado = 1;
-			else if (!strcasecmp(v, "nao") || !strcasecmp(v, "não") || !strcmp(v, "0") || !strcasecmp(v, "false")) c->ligado = 0;
-			else { snprintf(erro, nerro, "linha %d: ligado deve ser sim ou nao", n); fclose(f); return -1; }
+		} else if (!strcmp(k, "ligado") || !strcmp(k, "inverter_x") || !strcmp(k, "inverter_y")) {
+			int *alvo = !strcmp(k, "ligado") ? &c->ligado : !strcmp(k, "inverter_x") ? &c->inv_x : &c->inv_y;
+			if (ler_bool(v, alvo)) { snprintf(erro, nerro, "linha %d: %s deve ser sim ou nao", n, k); fclose(f); return -1; }
+		} else if (!strcmp(k, "pontos") || !strcmp(k, "pontos_v")) {
+			char e2[200];
+			struct pontos *alvo = !strcmp(k, "pontos") ? &c->ph : &c->pv;
+			if (!strcmp(k, "pontos_v") && (!*v || !strcasecmp(v, "igual"))) alvo->n = 0;
+			else if (pontos_ler(v, alvo, e2, sizeof e2)) { snprintf(erro, nerro, "linha %d: %s", n, e2); fclose(f); return -1; }
+		} else if (!strcmp(k, "cauda")) {
+			if (!strcasecmp(v, "limite")) c->cauda_alinhar = 0;
+			else if (!strcasecmp(v, "alinhar")) c->cauda_alinhar = 1;
+			else { snprintf(erro, nerro, "linha %d: cauda deve ser limite ou alinhar", n); fclose(f); return -1; }
+		} else if (!strcmp(k, "unidade")) {
+			if (!strcasecmp(v, "cms") || !strcasecmp(v, "c/ms")) c->pol_s = 0;
+			else if (!strcasecmp(v, "pols") || !strcasecmp(v, "pol/s") || !strcasecmp(v, "in/s")) c->pol_s = 1;
+			else { snprintf(erro, nerro, "linha %d: unidade deve ser cms ou pols", n); fclose(f); return -1; }
+		} else if (!strcmp(k, "metrica")) {
+			if (!strcasecmp(v, "euclidiana")) c->indep = 0;
+			else if (!strcasecmp(v, "independente")) c->indep = 1;
+			else { snprintf(erro, nerro, "linha %d: metrica deve ser euclidiana ou independente", n); fclose(f); return -1; }
 		} else if (!strcmp(k, "estilo")) {
 			if (!strcasecmp(v, "ganho")) c->ganho = 1;
 			else if (!strcasecmp(v, "legado")) c->ganho = 0;
@@ -116,13 +225,25 @@ static int conf_ler(const char *arq, struct conf *c, char *erro, size_t nerro)
 		else if (!strcmp(k, "offset")) c->offset = d;
 		else if (!strcmp(k, "cap") || !strcmp(k, "limite")) c->cap = d;
 		else if (!strcmp(k, "suavizacao_ms")) c->suav_ms = d;
-		else if (!strcmp(k, "dpi")) { /* só usado pela interface */ }
+		else if (!strcmp(k, "dpi")) c->dpi = d;
+		else if (!strcmp(k, "sensibilidade_v")) c->razao_v = d;
+		else if (!strcmp(k, "rotacao")) c->rotacao = d;
+		else if (!strcmp(k, "snapping")) c->snap = d;
 		else { snprintf(erro, nerro, "linha %d: opção '%s' desconhecida", n, k); fclose(f); return -1; }
 	}
 	fclose(f);
 	if (c->sens <= 0 || c->sens > 20) { snprintf(erro, nerro, "sensibilidade fora de 0..20"); return -1; }
 	if (c->acel < 0 || c->offset < 0 || c->cap < 0 || c->suav_ms < 0 || c->suav_ms > 20) {
 		snprintf(erro, nerro, "aceleracao, offset, cap e suavizacao_ms (até 20) não podem ser negativos"); return -1;
+	}
+	if (c->dpi < 50 || c->dpi > 64000) { snprintf(erro, nerro, "dpi fora de 50..64000"); return -1; }
+	if (c->razao_v <= 0 || c->razao_v > 20) { snprintf(erro, nerro, "sensibilidade_v fora de 0..20"); return -1; }
+	if (c->rotacao < -180 || c->rotacao > 180) { snprintf(erro, nerro, "rotacao fora de -180..180 graus"); return -1; }
+	if (c->snap < 0 || c->snap > 44) { snprintf(erro, nerro, "snapping fora de 0..44 graus"); return -1; }
+	if (c->modo == M_PONTOS && c->ph.n == 0) {
+		/* sem lista: começa reta em 1× */
+		c->ph.n = 2; c->ph.x[0] = 0; c->ph.y[0] = 1; c->ph.x[1] = 10; c->ph.y[1] = 1;
+		pontos_preparar(&c->ph);
 	}
 	return 0;
 }
@@ -131,13 +252,16 @@ static int conf_ler(const char *arq, struct conf *c, char *erro, size_t nerro)
 
 /* f(v): ganho (estilo ganho) ou multiplicador (legado), sem a sensibilidade.
  * v em contagens/ms. */
-static double curva_f(const struct conf *c, double v)
+static double curva_f(const struct conf *c, double v, int vert)
 {
+	if (c->pol_s) v = v * 1000.0 / c->dpi;   /* contagens/ms → pol/s */
+	if (c->modo == M_PONTOS)
+		return pontos_avaliar(vert && c->pv.n ? &c->pv : &c->ph, c->cauda_alinhar, v);
 	double x = v - c->offset;
 	if (x < 0) x = 0;
 	double f = 1.0;
 	switch (c->modo) {
-	case M_DESLIGADO: return 1.0;
+	case M_DESLIGADO: case M_PONTOS: return 1.0;
 	case M_LINEAR:  f = 1.0 + c->acel * x; break;
 	case M_CLASSIC: f = 1.0 + pow(c->acel * x, c->expo - 1.0); break;
 	case M_NATURAL: {
@@ -155,30 +279,41 @@ static double curva_f(const struct conf *c, double v)
 }
 
 /* multiplicador final aplicado ao movimento na velocidade v */
-static double multiplicador(const struct conf *c, double v)
+static double multiplicador(const struct conf *c, double v, int vert)
 {
 	double m;
 	if (!c->ganho || c->modo == M_DESLIGADO || v <= 0) {
-		m = curva_f(c, v);
+		m = curva_f(c, v, vert);
 	} else {
 		/* estilo ganho: velocidade de saída = integral do ganho; mult = saída / v */
 		int passos = (int)(v / 0.01) + 1;
 		double h = v / passos, s = 0;
 		for (int k = 0; k < passos; k++)
-			s += (curva_f(c, k * h) + curva_f(c, (k + 1) * h)) * 0.5 * h;
+			s += (curva_f(c, k * h, vert) + curva_f(c, (k + 1) * h, vert)) * 0.5 * h;
 		m = s / v;
 	}
-	return m * c->sens;
+	return m * c->sens * (vert ? c->razao_v : 1.0);
 }
 
-static void montar_tabela(const struct conf *c, __u32 *t)
+static void montar_tabela(const struct conf *c, __u32 *t, int vert)
 {
 	for (int i = 0; i < HA_N_TAB; i++) {
-		double m = multiplicador(c, i * (double)HA_PASSO / HA_UM);
+		double m = multiplicador(c, i * (double)HA_PASSO / HA_UM, vert);
 		if (m < 0) m = 0;
-		if (m > 60000) m = 60000;
+		if (m > (double)HA_M_MAX / HA_UM) m = (double)HA_M_MAX / HA_UM;
 		t[i] = (__u32)lround(m * HA_UM);
 	}
+}
+
+struct tabelas { __u32 x[HA_N_TAB], y[HA_N_TAB]; };
+
+static void montar_tabelas(const struct conf *c, struct tabelas *t)
+{
+	montar_tabela(c, t->x, 0);
+	if (c->razao_v == 1.0 && !(c->modo == M_PONTOS && c->pv.n))
+		memcpy(t->y, t->x, sizeof t->y);
+	else
+		montar_tabela(c, t->y, 1);
 }
 
 /* ------------------------------------------------------- descritor HID */
@@ -316,13 +451,25 @@ static int log_libbpf(enum libbpf_print_level nivel, const char *fmt, va_list ap
 	return vfprintf(stderr, fmt, ap);
 }
 
-static void aplicar_conf(struct hidaccel_comp *comp, const struct conf *c, const __u32 *tab)
+static void aplicar_conf(struct hidaccel_comp *comp, const struct conf *c, const struct tabelas *tab)
 {
 	comp->tau_ns = (__u64)(c->suav_ms * 1e6);
-	memcpy(comp->tabela, tab, sizeof comp->tabela);
+	memcpy(comp->tabela, tab->x, sizeof comp->tabela);
+	memcpy(comp->tabela_y, tab->y, sizeof comp->tabela_y);
+	__u32 fl = 0;
+	if (c->indep) fl |= HA_F_INDEP;
+	if (c->inv_x) fl |= HA_F_INV_X;
+	if (c->inv_y) fl |= HA_F_INV_Y;
+	if (fabs(c->rotacao) > 1e-9) fl |= HA_F_ROT;
+	if (c->snap > 1e-9) fl |= HA_F_SNAP;
+	double r = c->rotacao * M_PI / 180.0;
+	comp->rot_cos = (__s32)lround(cos(r) * HA_UM);
+	comp->rot_sin = (__s32)lround(sin(r) * HA_UM);
+	comp->snap_tan = (__u32)lround(tan(c->snap * M_PI / 180.0) * HA_UM);
+	comp->flags = fl;
 }
 
-static int anexar(const char *nome, int hid_id, const struct formato *fm, const struct conf *c, const __u32 *tab)
+static int anexar(const char *nome, int hid_id, const struct formato *fm, const struct conf *c, const struct tabelas *tab)
 {
 	if (nanexos >= 32) return -1;
 	struct bpf_object *obj = bpf_object__open_file(bpf_obj, NULL);
@@ -413,7 +560,7 @@ static void gravar_estado(const struct conf *c)
 	rename(ESTADO_ARQ ".tmp", ESTADO_ARQ);
 }
 
-static void varrer(const struct conf *c, const __u32 *tab)
+static void varrer(const struct conf *c, const struct tabelas *tab)
 {
 	for (int i = 0; i < nmouses; i++) mouses[i].visto = 0;
 	DIR *d = opendir("/sys/bus/hid/devices");
@@ -469,10 +616,27 @@ static void varrer(const struct conf *c, const __u32 *tab)
 	gravar_estado(c);
 }
 
+static void resumo_pontos(const char *nome, const struct pontos *p)
+{
+	char b[1200];
+	size_t u = 0;
+	for (int i = 0; i < p->n && u < sizeof b - 32; i++)
+		u += snprintf(b + u, sizeof b - u, "%s%g:%g", i ? " " : "", p->x[i], p->y[i]);
+	log_msg("  %s = %s", nome, p->n ? b : "(igual à horizontal)");
+}
+
 static void resumo_conf(const struct conf *c)
 {
 	log_msg("%s; curva: modo %s, estilo %s, sensibilidade %.3f, aceleracao %.4f, expoente %.2f, offset %.2f, cap %.2f, suavizacao %.1f ms",
 		c->ligado ? "ligado" : "DESLIGADO", nomes_modo[c->modo], c->ganho ? "ganho" : "legado", c->sens, c->acel, c->expo, c->offset, c->cap, c->suav_ms);
+	log_msg("  unidade %s (dpi %g), metrica %s, sensibilidade_v %.3f, inverter x/y %s/%s, rotacao %.1f°, snapping %.1f°",
+		c->pol_s ? "pol/s" : "c/ms", c->dpi, c->indep ? "independente" : "euclidiana", c->razao_v,
+		c->inv_x ? "sim" : "nao", c->inv_y ? "sim" : "nao", c->rotacao, c->snap);
+	if (c->modo == M_PONTOS) {
+		resumo_pontos("pontos", &c->ph);
+		resumo_pontos("pontos_v", &c->pv);
+		log_msg("  cauda %s", c->cauda_alinhar ? "alinhar" : "limite");
+	}
 }
 
 static void ao_sinal(int s) { (void)s; sair = 1; }
@@ -481,7 +645,7 @@ static int cmd_daemon(const char *arq)
 {
 	struct conf c;
 	char erro[256];
-	static __u32 tab[HA_N_TAB];
+	static struct tabelas tab;
 	int r = conf_ler(arq, &c, erro, sizeof erro);
 	if (r < 0) { log_msg("config com erro, aceleração desligada: %s", erro); conf_padrao(&c); c.ligado = 0; snprintf(estado_conf, sizeof estado_conf, "erro %s", erro); }
 	else if (r > 0) { log_msg("%s: aceleração desligada até a config existir", erro); snprintf(estado_conf, sizeof estado_conf, "ausente"); }
@@ -492,7 +656,7 @@ static int cmd_daemon(const char *arq)
 	char s[128] = "?";
 	if (lk) { if (!fgets(s, sizeof s, lk)) strcpy(s, "?"); fclose(lk); }
 	log_msg("hidaccel %s iniciado (lockdown: %s)", HA_VERSAO, aparar(s));
-	montar_tabela(&c, tab);
+	montar_tabelas(&c, &tab);
 	resumo_conf(&c);
 
 	struct stat st;
@@ -501,7 +665,7 @@ static int cmd_daemon(const char *arq)
 	ino_t ino = stat(arq, &st) == 0 ? st.st_ino : 0;
 	int tique = 0;
 	while (!sair) {
-		if (tique % 4 == 0) varrer(&c, tab);
+		if (tique % 4 == 0) varrer(&c, &tab);
 		tique++;
 		struct timespec z = { 0, 250000000 };
 		nanosleep(&z, NULL);
@@ -520,8 +684,8 @@ static int cmd_daemon(const char *arq)
 			}
 			snprintf(estado_conf, sizeof estado_conf, rr > 0 ? "ausente" : "ok");
 			c = nova;
-			montar_tabela(&c, tab);
-			for (int i = 0; i < nanexos; i++) aplicar_conf(anexos[i].comp, &c, tab);
+			montar_tabelas(&c, &tab);
+			for (int i = 0; i < nanexos; i++) aplicar_conf(anexos[i].comp, &c, &tab);
 			log_msg("config recarregada");
 			resumo_conf(&c);
 			tique = 0;   /* nova lista de dispositivos: varre já */
@@ -541,20 +705,26 @@ static int cmd_curva(const char *arq)
 	char erro[256];
 	if (conf_ler(arq, &c, erro, sizeof erro) < 0) { fprintf(stderr, "config: %s\n", erro); return 1; }
 	resumo_conf(&c);
-	puts("\n velocidade (contagens/ms)   multiplicador");
+	int sep = c.razao_v != 1.0 || (c.modo == M_PONTOS && c.pv.n);
+	printf("\n velocidade (contagens/ms)%s   multiplicador%s\n", c.pol_s ? "   pol/s" : "", sep ? " H        V" : "");
 	double vs[] = { 0, 1, 2, 5, 10, 15, 20, 30, 40, 60, 80, 100, 150, 200, 255 };
-	for (unsigned i = 0; i < sizeof vs / sizeof vs[0]; i++)
-		printf(" %8.0f                   %6.3f×\n", vs[i], multiplicador(&c, vs[i]));
+	for (unsigned i = 0; i < sizeof vs / sizeof vs[0]; i++) {
+		printf(" %8.0f                 ", vs[i]);
+		if (c.pol_s) printf(" %7.1f", vs[i] * 1000.0 / c.dpi);
+		printf("   %6.3f×", multiplicador(&c, vs[i], 0));
+		if (sep) printf("  %6.3f×", multiplicador(&c, vs[i], 1));
+		putchar('\n');
+	}
 
 	enum { L = 64, A = 14 };
 	double vmax = 100, mmax = 0;
-	for (int x = 0; x < L; x++) { double m = multiplicador(&c, vmax * x / (L - 1)); if (m > mmax) mmax = m; }
+	for (int x = 0; x < L; x++) { double m = multiplicador(&c, vmax * x / (L - 1), 0); if (m > mmax) mmax = m; }
 	mmax = ceil(mmax * 1.1 * 4) / 4;
 	if (mmax < 1) mmax = 1;
 	char g[A][L + 1];
 	for (int y = 0; y < A; y++) { memset(g[y], ' ', L); g[y][L] = 0; }
 	for (int x = 0; x < L; x++) {
-		double m = multiplicador(&c, vmax * x / (L - 1));
+		double m = multiplicador(&c, vmax * x / (L - 1), 0);
 		int y = (int)lround(m / mmax * (A - 1));
 		if (y > A - 1) y = A - 1;
 		if (y < 0) y = 0;

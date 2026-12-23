@@ -99,6 +99,51 @@ res = [
     fase('diagonal: 8,49 c/ms (dx=dy=1,5 média)', 2, 2, 333, 3000, 1.849),
 ]
 
+def fase_vet(nome, dx, dy, intervalo_us, n, ex, ey):
+    """confere o vetor de saída (com sinal) contra ex, ey por relatório"""
+    coletar()
+    t = time.perf_counter_ns()
+    for _ in range(n):
+        rel(dx, dy)
+        t += intervalo_us * 1000
+        while time.perf_counter_ns() < t: pass
+    time.sleep(0.15)
+    coletar()
+    ox, oy = soma['x'] / n, soma['y'] / n
+    ok = abs(ox - ex) <= 0.03 * max(abs(ex), 1) and abs(oy - ey) <= 0.03 * max(abs(ey), 1)
+    print(f"{'OK ' if ok else 'ERRO'} {nome:34s} saída/relatório ({ox:7.3f}, {oy:7.3f}) esperado ({ex:.3f}, {ey:.3f})", flush=True)
+    time.sleep(0.05)
+    return ok
+
+def conf(txt):
+    open(CONF, 'w').write('dispositivos = 1234:abcd\nestilo = legado\nsuavizacao_ms = 1\n' + txt)
+    time.sleep(0.8)
+
+# recursos estilo Custom Curve
+conf('modo = linear\naceleracao = 0.1\ncap = 4\nmetrica = independente\n')
+res.append(fase('independente: diagonal 6+6 c/ms', 2, 2, 333, 3000, 1.6))
+conf('modo = pontos\npontos = 0:1 4:1 8:3\n')
+res.append(fase('pontos: 1 c/ms no trecho plano', 1, 0, 1000, 400, 1.0))
+res.append(fase('pontos: 8 c/ms no último ponto', 2, 0, 250, 3000, 3.0))
+conf('modo = pontos\npontos = 0:1 4:1 8:3\ncauda = alinhar\n')
+res.append(fase('pontos: cauda alinhada a 16 c/ms', 4, 0, 250, 3000, 7.0))
+conf('modo = pontos\nunidade = pols\ndpi = 500\npontos = 0:1 8:1 16:3\n')
+res.append(fase('pol/s: 8 c/ms = 16 pol/s a 500 DPI', 2, 0, 250, 3000, 3.0))
+conf('modo = pontos\npontos = 0:2 100:2\nsensibilidade_v = 0.5\n')
+res.append(fase_vet('sensibilidade_v 0.5: vertical', 0, 2, 250, 2000, 0, 2.0))
+res.append(fase_vet('sensibilidade_v 0.5: horizontal', 2, 0, 250, 2000, 4.0, 0))
+conf('modo = pontos\npontos = 0:2\npontos_v = 0:3\n')
+res.append(fase_vet('pontos_v: curva vertical própria', 1, 1, 500, 2000, 2.0, 3.0))
+conf('modo = pontos\npontos = 0:1\ninverter_x = sim\n')
+res.append(fase_vet('inverter_x', 2, 1, 500, 2000, -2.0, 1.0))
+conf('modo = pontos\npontos = 0:1\nrotacao = 90\n')
+res.append(fase_vet('rotação 90°', 2, 0, 500, 2000, 0, 2.0))
+conf('modo = pontos\npontos = 0:1\nrotacao = 30\n')
+res.append(fase_vet('rotação 30°', 4, 0, 500, 2000, 3.464, 2.0))
+conf('modo = pontos\npontos = 0:1\nsnapping = 10\n')
+res.append(fase_vet('snapping 10°: 7° vira horizontal', 8, 1, 500, 2000, 8.0, 0))
+res.append(fase_vet('snapping 10°: 27° passa', 2, 1, 500, 2000, 2.0, 1.0))
+
 # troca de config ao vivo: sensibilidade 0.5, desligado → espera ×0.5
 open(CONF, 'w').write('dispositivos = 1234:abcd\nmodo = desligado\nsensibilidade = 0.5\n')
 time.sleep(0.8)
