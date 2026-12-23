@@ -16,6 +16,23 @@ pub struct Conf {
     pub inv_y: bool,
     pub rotacao: f64,
     pub snap: f64,
+    pub snap_suave: bool,
+    pub suav_saida: f64,
+    pub meia_vida: bool,
+    /// 0 = medir o intervalo real
+    pub polling_hz: i32,
+    pub bias: f64,
+    /// Dimension: direita, cima, esquerda, baixo
+    pub dim: [f64; 4],
+    pub dim_diag: f64,
+    pub dim_vel: bool,
+    pub mao_escala: f64,
+    pub mao_limite: f64,
+    /// 0 ambos, 1 acelerando, 2 freando
+    pub mao_modo: i32,
+    pub mao_vel: bool,
+    /// 0 baixa, 1 normal, 2 alta
+    pub mao_suav: i32,
 }
 
 impl Default for Conf {
@@ -32,6 +49,19 @@ impl Default for Conf {
             inv_y: false,
             rotacao: 0.0,
             snap: 0.0,
+            snap_suave: false,
+            suav_saida: 0.0,
+            meia_vida: false,
+            polling_hz: 0,
+            bias: 0.0,
+            dim: [1.0; 4],
+            dim_diag: 1.0,
+            dim_vel: false,
+            mao_escala: 0.0,
+            mao_limite: 2.0,
+            mao_modo: 0,
+            mao_vel: false,
+            mao_suav: 1,
         }
     }
 }
@@ -89,7 +119,30 @@ pub fn carregar(arq: &Path) -> Option<Conf> {
             "inverter_y" => c.inv_y = sim(v),
             "metrica" => c.indep = v.eq_ignore_ascii_case("independente"),
             "unidade" => c.p.pol_s = matches!(v.to_lowercase().as_str(), "pols" | "pol/s" | "in/s"),
-            "cauda" => c.p.cauda_alinhar = v.eq_ignore_ascii_case("alinhar"),
+            "cauda" => match (v.to_lowercase().as_str(), n) {
+                ("alinhar", _) => c.p.cauda = 1,
+                (_, Some(x)) => {
+                    c.p.cauda = 2;
+                    c.p.cauda_incl = x;
+                }
+                _ => c.p.cauda = 0,
+            },
+            "snapping_modo" => c.snap_suave = v.eq_ignore_ascii_case("suave"),
+            "suavizacao_saida_ms" => c.suav_saida = n.unwrap_or(c.suav_saida),
+            "suavizacao_modo" => c.meia_vida = v.to_lowercase().starts_with("meia"),
+            "polling_hz" => c.polling_hz = n.map(|x| x as i32).unwrap_or(0),
+            "bias" => c.bias = n.unwrap_or(c.bias),
+            "dim_direita" => c.dim[0] = n.unwrap_or(1.0),
+            "dim_cima" => c.dim[1] = n.unwrap_or(1.0),
+            "dim_esquerda" => c.dim[2] = n.unwrap_or(1.0),
+            "dim_baixo" => c.dim[3] = n.unwrap_or(1.0),
+            "dim_diagonal" => c.dim_diag = n.unwrap_or(1.0),
+            "dim_alvo" => c.dim_vel = v.eq_ignore_ascii_case("velocidade"),
+            "mao_escala" => c.mao_escala = n.unwrap_or(0.0),
+            "mao_limite" => c.mao_limite = n.unwrap_or(2.0),
+            "mao_sobre" => c.mao_modo = match v.to_lowercase().as_str() { "aceleracao" => 1, "desaceleracao" => 2, _ => 0 },
+            "mao_alvo" => c.mao_vel = v.eq_ignore_ascii_case("velocidade"),
+            "mao_suavizacao" => c.mao_suav = match v.to_lowercase().as_str() { "baixa" => 0, "alta" => 2, _ => 1 },
             "pontos" => c.p.pontos = ler_pontos(v),
             "pontos_v" => c.p.pontos_v = if v.eq_ignore_ascii_case("igual") { vec![] } else { ler_pontos(v) },
             "sensibilidade_v" => c.p.razao_v = n.unwrap_or(c.p.razao_v),
@@ -153,7 +206,29 @@ pub fn texto(c: &Conf) -> String {
          inverter_x = {}\n\
          inverter_y = {}\n\
          rotacao = {:.1}\n\
-         snapping = {:.1}\n",
+         snapping = {:.1}\n\
+         # corte (legado) ou suave (comprime o ângulo)\n\
+         snapping_modo = {}\n\
+         # suavização do multiplicador aplicado; tempo = constante de tempo, meia_vida = meia-vida\n\
+         suavizacao_saida_ms = {:.1}\n\
+         suavizacao_modo = {}\n\
+         # 0 = medir o intervalo real entre relatórios\n\
+         polling_hz = {}\n\
+         # 0 = componente (H no x, V no y), 1 = bias (uma sensibilidade só, pelo ângulo)\n\
+         bias = {:.2}\n\
+         # Dimension: ganho por direção\n\
+         dim_direita = {:.2}\n\
+         dim_cima = {:.2}\n\
+         dim_esquerda = {:.2}\n\
+         dim_baixo = {:.2}\n\
+         dim_diagonal = {:.2}\n\
+         dim_alvo = {}\n\
+         # aceleração da mão (0 = desligada)\n\
+         mao_escala = {:.3}\n\
+         mao_limite = {:.2}\n\
+         mao_sobre = {}\n\
+         mao_alvo = {}\n\
+         mao_suavizacao = {}\n",
         if c.ligado { "sim" } else { "nao" },
         disp,
         c.p.modo.nome(),
@@ -166,7 +241,11 @@ pub fn texto(c: &Conf) -> String {
         c.suav,
         if c.p.pontos.is_empty() { "0:1".to_string() } else { fmt_pontos(&c.p.pontos) },
         if c.p.pontos_v.is_empty() { "igual".to_string() } else { fmt_pontos(&c.p.pontos_v) },
-        if c.p.cauda_alinhar { "alinhar" } else { "limite" },
+        match c.p.cauda {
+            1 => "alinhar".to_string(),
+            2 => format!("{:.4}", c.p.cauda_incl),
+            _ => "limite".to_string(),
+        },
         if c.p.pol_s { "pols" } else { "cms" },
         c.dpi,
         if c.indep { "independente" } else { "euclidiana" },
@@ -175,6 +254,22 @@ pub fn texto(c: &Conf) -> String {
         if c.inv_y { "sim" } else { "nao" },
         c.rotacao,
         c.snap,
+        if c.snap_suave { "suave" } else { "corte" },
+        c.suav_saida,
+        if c.meia_vida { "meia_vida" } else { "tempo" },
+        c.polling_hz,
+        c.bias,
+        c.dim[0],
+        c.dim[1],
+        c.dim[2],
+        c.dim[3],
+        c.dim_diag,
+        if c.dim_vel { "velocidade" } else { "sensibilidade" },
+        c.mao_escala,
+        c.mao_limite,
+        ["ambos", "aceleracao", "desaceleracao"][c.mao_modo.clamp(0, 2) as usize],
+        if c.mao_vel { "velocidade" } else { "sensibilidade" },
+        ["baixa", "normal", "alta"][c.mao_suav.clamp(0, 2) as usize],
     )
 }
 

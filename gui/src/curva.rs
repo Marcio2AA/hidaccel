@@ -52,8 +52,9 @@ pub struct Parametros {
     pub pontos: Vec<(f64, f64)>,
     /// curva vertical própria; vazia = igual à horizontal
     pub pontos_v: Vec<(f64, f64)>,
-    /// depois do último ponto: false = reta (limite), true = segue a inclinação
-    pub cauda_alinhar: bool,
+    /// depois do último ponto: 0 = reta (limite), 1 = segue a inclinação, 2 = inclinação fixa
+    pub cauda: u8,
+    pub cauda_incl: f64,
     /// curva em polegadas/s em vez de contagens/ms
     pub pol_s: bool,
     pub dpi: f64,
@@ -73,7 +74,8 @@ impl Default for Parametros {
             cap: 1.5,
             pontos: vec![],
             pontos_v: vec![],
-            cauda_alinhar: false,
+            cauda: 0,
+            cauda_incl: 0.0,
             pol_s: false,
             dpi: 800.0,
             razao_v: 1.0,
@@ -125,19 +127,21 @@ pub fn tangentes(p: &[(f64, f64)]) -> Vec<f64> {
     t
 }
 
-pub fn spline(p: &[(f64, f64)], t: &[f64], alinhar: bool, u: f64) -> f64 {
+pub fn spline(p: &[(f64, f64)], t: &[f64], cauda: u8, incl: f64, u: f64) -> f64 {
     let n = p.len();
     if n == 0 {
         return 1.0;
     }
-    if n == 1 || u <= p[0].0 {
+    if u <= p[0].0 {
         return p[0].1;
     }
     if u >= p[n - 1].0 {
-        if !alinhar {
-            return p[n - 1].1;
-        }
-        return (p[n - 1].1 + t[n - 1] * (u - p[n - 1].0)).max(0.0);
+        let k = match cauda {
+            0 => return p[n - 1].1,
+            1 => t[n - 1],
+            _ => incl,
+        };
+        return (p[n - 1].1 + k * (u - p[n - 1].0)).max(0.0);
     }
     let (mut a, mut b) = (0, n - 1);
     while b - a > 1 {
@@ -162,7 +166,7 @@ fn f(p: &Parametros, tg: &[f64], vert: bool, v: f64) -> f64 {
         if pts.is_empty() {
             return 1.0;
         }
-        return spline(pts, tg, p.cauda_alinhar, v);
+        return spline(pts, tg, p.cauda, p.cauda_incl, v);
     }
     let x = (v - p.offset).max(0.0);
     let mut r = match p.modo {
@@ -258,8 +262,11 @@ mod testes {
         assert!((multiplicador(&p, 1.0, false) - 1.0).abs() < 1e-9);
         assert!((multiplicador(&p, 8.0, false) - 3.0).abs() < 1e-9);
         assert!((multiplicador(&p, 30.0, false) - 3.0).abs() < 1e-9);
-        p.cauda_alinhar = true;
+        p.cauda = 1;
         assert!((multiplicador(&p, 16.0, false) - 7.0).abs() < 1e-9);
+        p.cauda = 2;
+        p.cauda_incl = 0.25;
+        assert!((multiplicador(&p, 16.0, false) - 5.0).abs() < 1e-9);
         // spline monotônica: nunca passa do ponto entre 4 e 8
         for i in 0..=40 {
             let m = multiplicador(&p, 4.0 + i as f64 * 0.1, false);

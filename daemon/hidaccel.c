@@ -28,8 +28,10 @@
 #define CONF_PADRAO "/etc/hidaccel.conf"
 #define ESTADO_DIR "/run/hidaccel"
 #define ESTADO_ARQ ESTADO_DIR "/estado"
+#define HIST_ARQ ESTADO_DIR "/historico"
+#define HIST_N 600   /* janelas de 100 ms com movimento guardadas */
 #ifndef HA_VERSAO
-#define HA_VERSAO "1.1.0"
+#define HA_VERSAO "1.2.0"
 #endif
 
 /* ------------------------------------------------------------ config */
@@ -53,13 +55,23 @@ struct conf {
 	int ganho;         /* 1 = estilo "gain" do RawAccel, 0 = legado */
 	double sens, acel, expo, offset, cap, suav_ms;
 	struct pontos ph, pv; /* curva horizontal e vertical (pv.n == 0: usa a horizontal) */
-	int cauda_alinhar;    /* depois do último ponto: 0 = limite (reta), 1 = segue a inclinação */
+	int cauda;            /* depois do último ponto: 0 = limite (reta), 1 = segue a inclinação, 2 = inclinação fixa */
+	double cauda_incl;    /* inclinação fixa (multiplicador por unidade de velocidade) */
 	int pol_s;            /* curva em polegadas/s em vez de contagens/ms */
 	double dpi;
 	int indep;            /* métrica independente (|x| e |y| separados) */
 	double razao_v;       /* sensibilidade vertical relativa */
 	int inv_x, inv_y;
 	double rotacao, snap; /* graus */
+	int snap_suave;       /* snapping soft (comprime) em vez de cortar */
+	double suav_saida_ms; /* suavização do multiplicador aplicado */
+	int meia_vida;        /* os tempos de suavização são meia-vida */
+	double polling_hz;    /* 0 = medir o intervalo real */
+	double bias;          /* 0 = componente, 1 = bias */
+	double dim[4], dim_diag; /* Dimension: direita, cima, esquerda, baixo; extra nas diagonais */
+	int dim_vel;          /* Dimension age na velocidade */
+	double mao_escala, mao_limite;
+	int mao_modo, mao_vel, mao_suav; /* modo 0 ambos/1 acelerando/2 freando; suav 0 baixa/1 normal/2 alta */
 };
 
 static void conf_padrao(struct conf *c)
@@ -78,6 +90,10 @@ static void conf_padrao(struct conf *c)
 	c->suav_ms = 2.0;
 	c->dpi = 800;
 	c->razao_v = 1.0;
+	for (int i = 0; i < 4; i++) c->dim[i] = 1.0;
+	c->dim_diag = 1.0;
+	c->mao_limite = 2.0;
+	c->mao_suav = 1;
 }
 
 /* tangentes de Fritsch–Carlson: a spline passa pelos pontos sem passar do ponto */
@@ -98,14 +114,14 @@ static void pontos_preparar(struct pontos *p)
 	}
 }
 
-static double pontos_avaliar(const struct pontos *p, int alinhar, double u)
+static double pontos_avaliar(const struct pontos *p, int cauda, double incl, double u)
 {
 	int n = p->n;
 	if (n <= 0) return 1.0;
-	if (n == 1 || u <= p->x[0]) return p->y[0];
+	if (u <= p->x[0]) return p->y[0];
 	if (u >= p->x[n - 1]) {
-		if (!alinhar) return p->y[n - 1];
-		double r = p->y[n - 1] + p->t[n - 1] * (u - p->x[n - 1]);
+		if (cauda == 0) return p->y[n - 1];
+		double r = p->y[n - 1] + (cauda == 1 ? p->t[n - 1] : incl) * (u - p->x[n - 1]);
 		return r > 0 ? r : 0;
 	}
 	int a = 0, b = n - 1;
@@ -202,9 +218,33 @@ static int conf_ler(const char *arq, struct conf *c, char *erro, size_t nerro)
 			if (!strcmp(k, "pontos_v") && (!*v || !strcasecmp(v, "igual"))) alvo->n = 0;
 			else if (pontos_ler(v, alvo, e2, sizeof e2)) { snprintf(erro, nerro, "linha %d: %s", n, e2); fclose(f); return -1; }
 		} else if (!strcmp(k, "cauda")) {
-			if (!strcasecmp(v, "limite")) c->cauda_alinhar = 0;
-			else if (!strcasecmp(v, "alinhar")) c->cauda_alinhar = 1;
-			else { snprintf(erro, nerro, "linha %d: cauda deve ser limite ou alinhar", n); fclose(f); return -1; }
+			if (!strcasecmp(v, "limite")) c->cauda = 0;
+			else if (!strcasecmp(v, "alinhar")) c->cauda = 1;
+			else if (num) { c->cauda = 2; c->cauda_incl = d; }
+			else { snprintf(erro, nerro, "linha %d: cauda deve ser limite, alinhar ou um número (inclinação)", n); fclose(f); return -1; }
+		} else if (!strcmp(k, "snapping_modo")) {
+			if (!strcasecmp(v, "corte")) c->snap_suave = 0;
+			else if (!strcasecmp(v, "suave")) c->snap_suave = 1;
+			else { snprintf(erro, nerro, "linha %d: snapping_modo deve ser corte ou suave", n); fclose(f); return -1; }
+		} else if (!strcmp(k, "suavizacao_modo")) {
+			if (!strcasecmp(v, "tempo")) c->meia_vida = 0;
+			else if (!strcasecmp(v, "meia_vida") || !strcasecmp(v, "meia-vida")) c->meia_vida = 1;
+			else { snprintf(erro, nerro, "linha %d: suavizacao_modo deve ser tempo ou meia_vida", n); fclose(f); return -1; }
+		} else if (!strcmp(k, "dim_alvo") || !strcmp(k, "mao_alvo")) {
+			int *alvo = k[0] == 'd' ? &c->dim_vel : &c->mao_vel;
+			if (!strcasecmp(v, "velocidade")) *alvo = 1;
+			else if (!strcasecmp(v, "sensibilidade")) *alvo = 0;
+			else { snprintf(erro, nerro, "linha %d: %s deve ser velocidade ou sensibilidade", n, k); fclose(f); return -1; }
+		} else if (!strcmp(k, "mao_sobre")) {
+			if (!strcasecmp(v, "ambos")) c->mao_modo = 0;
+			else if (!strcasecmp(v, "aceleracao")) c->mao_modo = 1;
+			else if (!strcasecmp(v, "desaceleracao")) c->mao_modo = 2;
+			else { snprintf(erro, nerro, "linha %d: mao_sobre deve ser ambos, aceleracao ou desaceleracao", n); fclose(f); return -1; }
+		} else if (!strcmp(k, "mao_suavizacao")) {
+			if (!strcasecmp(v, "baixa")) c->mao_suav = 0;
+			else if (!strcasecmp(v, "normal")) c->mao_suav = 1;
+			else if (!strcasecmp(v, "alta")) c->mao_suav = 2;
+			else { snprintf(erro, nerro, "linha %d: mao_suavizacao deve ser baixa, normal ou alta", n); fclose(f); return -1; }
 		} else if (!strcmp(k, "unidade")) {
 			if (!strcasecmp(v, "cms") || !strcasecmp(v, "c/ms")) c->pol_s = 0;
 			else if (!strcasecmp(v, "pols") || !strcasecmp(v, "pol/s") || !strcasecmp(v, "in/s")) c->pol_s = 1;
@@ -229,6 +269,16 @@ static int conf_ler(const char *arq, struct conf *c, char *erro, size_t nerro)
 		else if (!strcmp(k, "sensibilidade_v")) c->razao_v = d;
 		else if (!strcmp(k, "rotacao")) c->rotacao = d;
 		else if (!strcmp(k, "snapping")) c->snap = d;
+		else if (!strcmp(k, "suavizacao_saida_ms")) c->suav_saida_ms = d;
+		else if (!strcmp(k, "polling_hz")) c->polling_hz = d;
+		else if (!strcmp(k, "bias")) c->bias = d;
+		else if (!strcmp(k, "dim_direita")) c->dim[0] = d;
+		else if (!strcmp(k, "dim_cima")) c->dim[1] = d;
+		else if (!strcmp(k, "dim_esquerda")) c->dim[2] = d;
+		else if (!strcmp(k, "dim_baixo")) c->dim[3] = d;
+		else if (!strcmp(k, "dim_diagonal")) c->dim_diag = d;
+		else if (!strcmp(k, "mao_escala")) c->mao_escala = d;
+		else if (!strcmp(k, "mao_limite")) c->mao_limite = d;
 		else { snprintf(erro, nerro, "linha %d: opção '%s' desconhecida", n, k); fclose(f); return -1; }
 	}
 	fclose(f);
@@ -240,6 +290,14 @@ static int conf_ler(const char *arq, struct conf *c, char *erro, size_t nerro)
 	if (c->razao_v <= 0 || c->razao_v > 20) { snprintf(erro, nerro, "sensibilidade_v fora de 0..20"); return -1; }
 	if (c->rotacao < -180 || c->rotacao > 180) { snprintf(erro, nerro, "rotacao fora de -180..180 graus"); return -1; }
 	if (c->snap < 0 || c->snap > 44) { snprintf(erro, nerro, "snapping fora de 0..44 graus"); return -1; }
+	if (c->suav_saida_ms < 0 || c->suav_saida_ms > 50) { snprintf(erro, nerro, "suavizacao_saida_ms fora de 0..50"); return -1; }
+	if (c->polling_hz != 0 && (c->polling_hz < 50 || c->polling_hz > 16000)) { snprintf(erro, nerro, "polling_hz deve ser 0 (medir) ou 50..16000"); return -1; }
+	if (c->bias < 0 || c->bias > 1) { snprintf(erro, nerro, "bias fora de 0..1"); return -1; }
+	for (int i = 0; i < 4; i++)
+		if (c->dim[i] <= 0 || c->dim[i] > 10) { snprintf(erro, nerro, "dim_direita/cima/esquerda/baixo fora de 0..10"); return -1; }
+	if (c->dim_diag <= 0 || c->dim_diag > 10) { snprintf(erro, nerro, "dim_diagonal fora de 0..10"); return -1; }
+	if (fabs(c->mao_escala) > 100) { snprintf(erro, nerro, "mao_escala fora de -100..100"); return -1; }
+	if (c->mao_limite < 1 || c->mao_limite > 20) { snprintf(erro, nerro, "mao_limite fora de 1..20"); return -1; }
 	if (c->modo == M_PONTOS && c->ph.n == 0) {
 		/* sem lista: começa reta em 1× */
 		c->ph.n = 2; c->ph.x[0] = 0; c->ph.y[0] = 1; c->ph.x[1] = 10; c->ph.y[1] = 1;
@@ -256,7 +314,7 @@ static double curva_f(const struct conf *c, double v, int vert)
 {
 	if (c->pol_s) v = v * 1000.0 / c->dpi;   /* contagens/ms → pol/s */
 	if (c->modo == M_PONTOS)
-		return pontos_avaliar(vert && c->pv.n ? &c->pv : &c->ph, c->cauda_alinhar, v);
+		return pontos_avaliar(vert && c->pv.n ? &c->pv : &c->ph, c->cauda, c->cauda_incl, v);
 	double x = v - c->offset;
 	if (x < 0) x = 0;
 	double f = 1.0;
@@ -451,9 +509,59 @@ static int log_libbpf(enum libbpf_print_level nivel, const char *fmt, va_list ap
 	return vfprintf(stderr, fmt, ap);
 }
 
+static int dim_ativa(const struct conf *c)
+{
+	return c->dim[0] != 1 || c->dim[1] != 1 || c->dim[2] != 1 || c->dim[3] != 1 || c->dim_diag != 1;
+}
+
+/* ganho do Dimension na direção th (graus; 0 = direita, 90 = cima) */
+static double dim_ganho(const struct conf *c, double th)
+{
+	while (th < 0) th += 360;
+	while (th >= 360) th -= 360;
+	int q = (int)(th / 90);
+	if (q > 3) q = 3;
+	double a = (th - 90 * q) * M_PI / 180;
+	double ga = c->dim[q], gb = c->dim[(q + 1) % 4];
+	double s = sin(a), s2 = sin(2 * a);
+	return (ga + (gb - ga) * s * s) * (1 + (c->dim_diag - 1) * s2 * s2);
+}
+
+static __u32 q16(double v)
+{
+	if (v < 0) v = 0;
+	if (v > 60000) v = 60000;
+	return (__u32)lround(v * HA_UM);
+}
+
 static void aplicar_conf(struct hidaccel_comp *comp, const struct conf *c, const struct tabelas *tab)
 {
-	comp->tau_ns = (__u64)(c->suav_ms * 1e6);
+	double k_mv = c->meia_vida ? 1.0 / M_LN2 : 1.0;   /* meia-vida → constante de tempo */
+	comp->tau_ns = (__u64)(c->suav_ms * k_mv * 1e6);
+	comp->tau_saida_ns = (__u64)(c->suav_saida_ms * k_mv * 1e6);
+	comp->dt_fixo_ns = c->polling_hz > 0 ? (__u64)(1e9 / c->polling_hz) : 0;
+	comp->bias_q16 = q16(c->bias);
+	double esc = c->mao_escala * (c->pol_s ? 1000.0 / c->dpi : 1.0);
+	comp->mao_escala = (__s32)lround(esc * HA_UM);
+	comp->mao_min = q16(1.0 / c->mao_limite);
+	comp->mao_max = q16(c->mao_limite);
+	comp->mao_modo = c->mao_modo;
+	comp->tau_mao_ns = (__u64)((c->mao_suav == 0 ? 2.0 : c->mao_suav == 1 ? 5.0 : 12.0) * 1e6);
+	double th = c->snap * M_PI / 180;
+	for (int i = 0; i < HA_N_ANG; i++) {
+		double t = i / 256.0, f = atan(t), f2 = f < th ? th * (f / th) * (f / th) : f;
+		double t2 = tan(f2);
+		comp->snap_t[i] = q16(t2);
+		comp->snap_k[i] = q16(sqrt(1 + t * t) / sqrt(1 + t2 * t2));
+	}
+	for (int o = 0; o < 8; o++)
+		for (int i = 0; i < HA_N_ANG; i++) {
+			double t = i / 256.0;
+			double X = (o & 1) ? t : 1, Y = (o & 1) ? 1 : t;
+			if (o & 4) X = -X;
+			if (o & 2) Y = -Y;
+			comp->dim[o * HA_N_ANG + i] = q16(dim_ganho(c, atan2(-Y, X) * 180 / M_PI));
+		}
 	memcpy(comp->tabela, tab->x, sizeof comp->tabela);
 	memcpy(comp->tabela_y, tab->y, sizeof comp->tabela_y);
 	__u32 fl = 0;
@@ -461,7 +569,10 @@ static void aplicar_conf(struct hidaccel_comp *comp, const struct conf *c, const
 	if (c->inv_x) fl |= HA_F_INV_X;
 	if (c->inv_y) fl |= HA_F_INV_Y;
 	if (fabs(c->rotacao) > 1e-9) fl |= HA_F_ROT;
-	if (c->snap > 1e-9) fl |= HA_F_SNAP;
+	if (c->snap > 1e-9) fl |= c->snap_suave ? HA_F_SNAP_SUAVE : HA_F_SNAP;
+	if (dim_ativa(c)) fl |= HA_F_DIM | (c->dim_vel ? HA_F_DIM_V : 0);
+	if (c->mao_escala != 0) fl |= HA_F_MAO | (c->mao_vel ? HA_F_MAO_V : 0);
+	if (c->bias > 1e-9) fl |= HA_F_BIAS;
 	double r = c->rotacao * M_PI / 180.0;
 	comp->rot_cos = (__s32)lround(cos(r) * HA_UM);
 	comp->rot_sin = (__s32)lround(sin(r) * HA_UM);
@@ -635,8 +746,91 @@ static void resumo_conf(const struct conf *c)
 	if (c->modo == M_PONTOS) {
 		resumo_pontos("pontos", &c->ph);
 		resumo_pontos("pontos_v", &c->pv);
-		log_msg("  cauda %s", c->cauda_alinhar ? "alinhar" : "limite");
+		if (c->cauda == 2) log_msg("  cauda com inclinação %g", c->cauda_incl);
+		else log_msg("  cauda %s", c->cauda ? "alinhar" : "limite");
 	}
+	log_msg("  suavizacao %s, saida %.1f ms, polling %s, snapping %s, bias %.2f",
+		c->meia_vida ? "por meia-vida" : "por constante de tempo", c->suav_saida_ms,
+		c->polling_hz > 0 ? "fixo" : "medido", c->snap_suave ? "suave" : "corte", c->bias);
+	if (c->polling_hz > 0) log_msg("  polling_hz %g", c->polling_hz);
+	if (dim_ativa(c))
+		log_msg("  dimension: direita %.2f cima %.2f esquerda %.2f baixo %.2f diagonal %.2f (na %s)",
+			c->dim[0], c->dim[1], c->dim[2], c->dim[3], c->dim_diag, c->dim_vel ? "velocidade" : "sensibilidade");
+	if (c->mao_escala != 0)
+		log_msg("  mao: escala %.3f limite %.2f sobre %s, na %s, suavizacao %s", c->mao_escala, c->mao_limite,
+			c->mao_modo == 0 ? "ambos" : c->mao_modo == 1 ? "aceleracao" : "desaceleracao",
+			c->mao_vel ? "velocidade" : "sensibilidade", c->mao_suav == 0 ? "baixa" : c->mao_suav == 1 ? "normal" : "alta");
+}
+
+/* ------------------------------------------------------------ histórico */
+
+static struct {
+	float v[HIST_N];       /* c/ms médio de cada janela de 100 ms com movimento */
+	int ini, n;
+	unsigned long total;
+	unsigned long gravado;
+	/* taxa do período desde a última gravação (interface com mais relatórios) */
+	double dt_n, dt_soma, dt_soma2, dt_min, dt_max;
+	double taxa, taxa_min, taxa_max, media_us, jitter_us; /* últimos valores com movimento */
+} hist;
+
+static double agora_ms(void)
+{
+	struct timespec t;
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return t.tv_sec * 1e3 + t.tv_nsec / 1e6;
+}
+
+static void hist_coletar(double janela_ms)
+{
+	double dist = 0;
+	__u64 melhor_n = 0;
+	struct hidaccel_comp *m = NULL;
+	__u64 dn = 0, ds = 0, ds2 = 0, dmin = 0, dmax = 0;
+	for (int i = 0; i < nanexos; i++) {
+		struct hidaccel_comp *c = anexos[i].comp;
+		__u64 d = c->h_dist_q11; c->h_dist_q11 = 0;
+		__u64 n = c->h_n; c->h_n = 0;
+		__u64 tn = c->h_dt_n, ts = c->h_dt_soma, ts2 = c->h_dt_soma2, tmin = c->h_dt_min, tmax = c->h_dt_max;
+		c->h_dt_n = 0; c->h_dt_soma = 0; c->h_dt_soma2 = 0; c->h_dt_min = 0; c->h_dt_max = 0;
+		dist += d / 2048.0;
+		if (n > melhor_n) { melhor_n = n; m = c; dn = tn; ds = ts; ds2 = ts2; dmin = tmin; dmax = tmax; }
+	}
+	if (!m || dist <= 0 || janela_ms <= 0) return;
+	int pos = (hist.ini + hist.n) % HIST_N;
+	hist.v[pos] = (float)(dist / janela_ms);
+	if (hist.n < HIST_N) hist.n++; else hist.ini = (hist.ini + 1) % HIST_N;
+	hist.total++;
+	if (dn) {
+		hist.dt_n += dn; hist.dt_soma += ds; hist.dt_soma2 += ds2;
+		if (!hist.dt_min || dmin < hist.dt_min) hist.dt_min = dmin;
+		if (dmax > hist.dt_max) hist.dt_max = dmax;
+	}
+}
+
+static void hist_gravar(void)
+{
+	if (hist.total == hist.gravado) return;
+	hist.gravado = hist.total;
+	if (hist.dt_n >= 20) {
+		double med = hist.dt_soma / hist.dt_n;
+		double var = hist.dt_soma2 / hist.dt_n - med * med;
+		hist.media_us = med;
+		hist.jitter_us = var > 0 ? sqrt(var) : 0;
+		hist.taxa = med > 0 ? 1e6 / med : 0;
+		hist.taxa_max = hist.dt_min > 0 ? 1e6 / hist.dt_min : 0;
+		hist.taxa_min = hist.dt_max > 0 ? 1e6 / hist.dt_max : 0;
+	}
+	hist.dt_n = hist.dt_soma = hist.dt_soma2 = hist.dt_min = hist.dt_max = 0;
+	mkdir(ESTADO_DIR, 0755);
+	FILE *f = fopen(HIST_ARQ ".tmp", "w");
+	if (!f) return;
+	fprintf(f, "total %lu\ntaxa %.0f\ntaxa_min %.0f\ntaxa_max %.0f\nmedia_us %.1f\njitter_us %.1f\nv",
+		hist.total, hist.taxa, hist.taxa_min, hist.taxa_max, hist.media_us, hist.jitter_us);
+	for (int i = 0; i < hist.n; i++) fprintf(f, " %.2f", hist.v[(hist.ini + i) % HIST_N]);
+	fputc('\n', f);
+	fclose(f);
+	rename(HIST_ARQ ".tmp", HIST_ARQ);
 }
 
 static void ao_sinal(int s) { (void)s; sair = 1; }
@@ -664,11 +858,16 @@ static int cmd_daemon(const char *arq)
 	long mtn = stat(arq, &st) == 0 ? st.st_mtim.tv_nsec : 0;
 	ino_t ino = stat(arq, &st) == 0 ? st.st_ino : 0;
 	int tique = 0;
+	double t_hist = agora_ms();
 	while (!sair) {
-		if (tique % 4 == 0) varrer(&c, &tab);
+		if (tique % 10 == 0) varrer(&c, &tab);
 		tique++;
-		struct timespec z = { 0, 250000000 };
+		struct timespec z = { 0, 100000000 };
 		nanosleep(&z, NULL);
+		double t = agora_ms();
+		hist_coletar(t - t_hist);
+		t_hist = t;
+		if (tique % 5 == 0) hist_gravar();
 		int existe = stat(arq, &st) == 0;
 		if (existe ? (st.st_mtime != mt || st.st_mtim.tv_nsec != mtn || st.st_ino != ino) : mt != 0) {
 			mt = existe ? st.st_mtime : 0;
@@ -693,6 +892,7 @@ static int cmd_daemon(const char *arq)
 	}
 	while (nanexos) desanexar(nanexos - 1);
 	unlink(ESTADO_ARQ);
+	unlink(HIST_ARQ);
 	log_msg("hidaccel encerrado: mouses de volta ao normal");
 	return 0;
 }

@@ -1,7 +1,7 @@
 # Compila o hidaccel a partir do código-fonte (a Release já traz o .pkg.tar.zst pronto).
 # Uso: makepkg -si
 pkgname=hidaccel
-pkgver=1.1.0
+pkgver=1.2.0
 pkgrel=1
 pkgdesc="Aceleração de mouse estilo RawAccel aplicada no kernel (HID-BPF), com interface gráfica"
 arch=('x86_64')

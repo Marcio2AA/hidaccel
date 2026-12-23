@@ -108,6 +108,24 @@ static __always_inline __s64 consultar(const __u32 *tab, __u64 v)
 
 static __always_inline __u64 absq(__s64 v) { return v < 0 ? (__u64)-v : (__u64)v; }
 
+/* posição Q16 na tabela de ângulo: tan = min/max, 256 passos */
+static __always_inline __u32 interp_ang(const __u32 *tab, __u64 mn, __u64 mx)
+{
+	if (!mx)
+		return tab[0];
+	__u64 pos = (mn << 8) * HA_UM / mx;   /* mn ≤ 2^33: mn<<8 · 2^16 ≤ 2^57 */
+	__u32 i = (__u32)(pos >> 16);
+	__s64 f = (__s64)(pos & 0xffff);
+	if (i > HA_N_ANG - 2) {
+		i = HA_N_ANG - 2;
+		f = HA_UM;
+	}
+	__s64 a = tab[i], b = tab[i + 1];
+	return (__u32)(a + (((b - a) * f) >> 16));
+}
+
+static __always_inline __s64 qmul(__s64 a, __s64 b) { return (a * b) >> 16; }
+
 SEC("struct_ops/hid_device_event")
 int BPF_PROG(hidaccel_evento, struct hid_bpf_ctx *hctx, enum hid_report_type type, __u64 source)
 {
@@ -144,20 +162,86 @@ int BPF_PROG(hidaccel_evento, struct hid_bpf_ctx *hctx, enum hid_report_type typ
 		__u64 t = comp.snap_tan;
 		if (ay * HA_UM < t * ax) { fy = 0; ay = 0; }
 		else if (ax * HA_UM < t * ay) { fx = 0; ax = 0; }
+	} else if (fl & HA_F_SNAP_SUAVE) {
+		/* aproxima o ângulo do eixo mais perto, sem perder resolução */
+		__u64 mx = ax > ay ? ax : ay, mn = ax > ay ? ay : ax;
+		__u64 t2 = interp_ang(comp.snap_t, mn, mx), k = interp_ang(comp.snap_k, mn, mx);
+		__u64 nmx = (mx * k) >> 16, nmn = (((mx * t2) >> 16) * k) >> 16;
+		if (ax >= ay) { ax = nmx; ay = nmn; } else { ay = nmx; ax = nmn; }
+		fx = fx < 0 ? -(__s64)ax : (__s64)ax;
+		fy = fy < 0 ? -(__s64)ay : (__s64)ay;
 	}
 
 	/* velocidade: distância / tempo desde o último relatório */
 	__u64 agora = bpf_ktime_get_ns();
 	__u64 dt = agora - comp.ultimo_ns;
-	__u64 v = comp.v_q16, vy = comp.vy_q16;
+	__u64 v = comp.v_q16, vy = comp.vy_q16, ve = comp.ve_q16, ve_ant = comp.ve_q16;
+	__u64 smx = comp.m_x_q16, smy = comp.m_y_q16;
+	__s64 acel = comp.a_q16;
 	comp.ultimo_ns = agora;
 	if (dt > 20000000ULL) {      /* parado por mais de 20 ms: recomeça */
 		v = 0;
 		vy = 0;
+		ve = 0;
+		ve_ant = 0;
+		acel = 0;
+		smx = 0;
+		smy = 0;
 		dt = 1000000ULL;
+	} else {
+		/* estatística do intervalo entre relatórios */
+		__u64 us = dt / 1000;
+		comp.h_dt_n++;
+		comp.h_dt_soma += us;
+		comp.h_dt_soma2 += us * us;
+		if (!comp.h_dt_min || us < comp.h_dt_min) comp.h_dt_min = us;
+		if (us > comp.h_dt_max) comp.h_dt_max = us;
 	}
+	if (comp.dt_fixo_ns)         /* taxa de polling declarada em vez da medida */
+		dt = comp.dt_fixo_ns;
 	if (dt < 50000ULL)
 		dt = 50000ULL;
+
+	__u32 qx = (__u32)(ax >> 12), qy = (__u32)(ay >> 12);   /* Q4 */
+	__u64 dq11 = dist_q7(qx, qy);                           /* Q11 */
+	comp.h_dist_q11 += dq11;
+	comp.h_n++;
+	__u64 inst = dq11 * 32ULL * 1000000ULL / dt;            /* Q11 → Q16 c/ms */
+	if (inst > (4096ULL << 16))
+		inst = 4096ULL << 16;
+	ve = suavizar(ve, inst, dt, comp.tau_ns);
+
+	/* modulação pela aceleração da mão: fator a partir de dv/dt */
+	__s64 fator = HA_UM;
+	if (fl & HA_F_MAO) {
+		__u64 dv = ve > ve_ant ? ve - ve_ant : ve_ant - ve;
+		__s64 ai = (__s64)(dv * 1000000ULL / dt);           /* (c/ms)/ms, Q16 */
+		if (ai > (1LL << 40)) ai = 1LL << 40;
+		if (ve < ve_ant) ai = -ai;
+		__u64 den = dt + comp.tau_mao_ns;
+		if (ai >= acel)
+			acel += (__s64)((__u64)(ai - acel) * dt / den);
+		else
+			acel -= (__s64)((__u64)(acel - ai) * dt / den);
+		__s64 a = acel;
+		if (comp.mao_modo == 1 && a < 0) a = 0;
+		if (comp.mao_modo == 2) a = a < 0 ? -a : 0;
+		fator = HA_UM + qmul(comp.mao_escala, a);
+		if (fator < (__s64)comp.mao_min) fator = comp.mao_min;
+		if (fator > (__s64)comp.mao_max) fator = comp.mao_max;
+	}
+
+	/* Dimension: ganho pela direção do movimento */
+	__s64 gdim = HA_UM;
+	if (fl & HA_F_DIM) {
+		__u32 o = ((fx < 0) << 2) | ((fy < 0) << 1) | (ay > ax);
+		__u64 mx = ax > ay ? ax : ay, mn = ax > ay ? ay : ax;
+		if (o > 7) o = 7;
+		gdim = interp_ang(&comp.dim[o * HA_N_ANG], mn, mx);
+	}
+	__s64 kv = HA_UM;            /* o que age na velocidade */
+	if ((fl & HA_F_MAO) && (fl & HA_F_MAO_V)) kv = qmul(kv, fator);
+	if ((fl & HA_F_DIM) && (fl & HA_F_DIM_V)) kv = qmul(kv, gdim);
 
 	__s64 mx, my;
 	if (fl & HA_F_INDEP) {
@@ -167,19 +251,44 @@ int BPF_PROG(hidaccel_evento, struct hid_bpf_ctx *hctx, enum hid_report_type typ
 		if (iy > (4096ULL << 16)) iy = 4096ULL << 16;
 		v = suavizar(v, ix, dt, comp.tau_ns);
 		vy = suavizar(vy, iy, dt, comp.tau_ns);
-		mx = consultar(comp.tabela, v);
-		my = consultar(comp.tabela_y, vy);
+		mx = consultar(comp.tabela, ((__u64)v * (__u64)kv) >> 16);
+		my = consultar(comp.tabela_y, ((__u64)vy * (__u64)kv) >> 16);
 	} else {
-		__u32 qx = (__u32)(ax >> 12), qy = (__u32)(ay >> 12);   /* Q4 */
-		__u64 inst = dist_q7(qx, qy) * 32ULL * 1000000ULL / dt; /* Q11 → Q16 c/ms */
-		if (inst > (4096ULL << 16))
-			inst = 4096ULL << 16;
-		v = suavizar(v, inst, dt, comp.tau_ns);
-		mx = consultar(comp.tabela, v);
-		my = consultar(comp.tabela_y, v);
+		v = ve;
+		__u64 vl = ((__u64)v * (__u64)kv) >> 16;
+		mx = consultar(comp.tabela, vl);
+		my = consultar(comp.tabela_y, vl);
 	}
 	comp.v_q16 = v;
 	comp.vy_q16 = vy;
+	comp.ve_q16 = ve;
+	comp.a_q16 = acel;
+
+	/* Bias: sensibilidade única pelo ângulo, preserva a direção */
+	if (fl & HA_F_BIAS) {
+		__u64 sx = (__u64)qx * qx, sy = (__u64)qy * qy;
+		__s64 w = sx + sy ? (__s64)(sy * HA_UM / (sx + sy)) : 0;   /* sen² do ângulo */
+		__s64 mu = mx + qmul(my - mx, w);
+		__s64 b = comp.bias_q16;
+		mx += qmul(mu - mx, b);
+		my += qmul(mu - my, b);
+	}
+	if ((fl & HA_F_MAO) && !(fl & HA_F_MAO_V)) { mx = qmul(mx, fator); my = qmul(my, fator); }
+	if ((fl & HA_F_DIM) && !(fl & HA_F_DIM_V)) { mx = qmul(mx, gdim); my = qmul(my, gdim); }
+	if (mx > (__s64)HA_M_MAX) mx = HA_M_MAX;
+	if (my > (__s64)HA_M_MAX) my = HA_M_MAX;
+	if (mx < 0) mx = 0;
+	if (my < 0) my = 0;
+
+	/* suavização da saída: o multiplicador aplicado muda aos poucos */
+	if (comp.tau_saida_ns) {
+		smx = suavizar(smx, (__u64)mx, dt, comp.tau_saida_ns);
+		smy = suavizar(smy, (__u64)my, dt, comp.tau_saida_ns);
+		mx = (__s64)smx;
+		my = (__s64)smy;
+	}
+	comp.m_x_q16 = (__u64)mx;
+	comp.m_y_q16 = (__u64)my;
 
 	gravar_eixo(hctx, comp.x_byte, comp.eixo_bytes, aplicar(fx, mx, &comp.resto_x));
 	gravar_eixo(hctx, comp.y_byte, comp.eixo_bytes, aplicar(fy, my, &comp.resto_y));

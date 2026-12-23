@@ -295,6 +295,8 @@ component Deslizador {
 component Grafico inherits Rectangle {
     in property <string> caminho;
     in property <string> caminho-v;
+    in property <string> hist-caminho;
+    in property <string> hist-texto;
     in property <string> area;
     in property <[Marca]> marcas-x;
     in property <[Marca]> marcas-y;
@@ -336,6 +338,16 @@ component Grafico inherits Rectangle {
             width: 1px;
             height: plot.height;
             background: Tema.borda;
+        }
+        if root.hist-caminho != "": Path {
+            width: plot.width;
+            height: plot.height;
+            viewbox-width: plot.width / 1px;
+            viewbox-height: plot.height / 1px;
+            commands: root.hist-caminho;
+            fill: #f9e2af38;
+            stroke: #f9e2af70;
+            stroke-width: 1px;
         }
         Path {
             width: plot.width;
@@ -409,6 +421,16 @@ component Grafico inherits Rectangle {
                 vertical-alignment: center;
             }
         }
+        if root.hist-texto != "" && !mira.has-hover: Text {
+            x: plot.width - self.width - 8px;
+            y: 6px;
+            width: min(self.preferred-width, plot.width - 16px);
+            text: root.hist-texto;
+            color: Tema.amarelo;
+            font-size: 11px;
+            overflow: elide;
+            horizontal-alignment: right;
+        }
         mira := TouchArea {
             mouse-cursor: crosshair;
             double-clicked => {
@@ -461,6 +483,8 @@ component Grafico inherits Rectangle {
         x: root.esq + m.pos * plot.width - 40px;
         y: root.topo + plot.height + 4px;
         width: 80px;
+        height: 32px;
+        alignment: start;
         Text { text: m.rotulo; color: Tema.sub; font-size: 11px; horizontal-alignment: center; }
         Text { text: m.rotulo2; color: Tema.fraco; font-size: 10px; horizontal-alignment: center; }
     }
@@ -558,6 +582,26 @@ export component JanelaPrincipal inherits Window {
     in-out property <bool> inv-y;
     in-out property <float> rotacao;
     in-out property <float> snap;
+    in-out property <float> cauda-incl;
+    in-out property <int> snap-suave;
+    in-out property <float> suav-saida;
+    in-out property <int> meia-vida;
+    in-out property <int> polling;
+    in-out property <float> bias;
+    in-out property <float> dim-dir: 1;
+    in-out property <float> dim-cima: 1;
+    in-out property <float> dim-esq: 1;
+    in-out property <float> dim-baixo: 1;
+    in-out property <float> dim-diag: 1;
+    in-out property <int> dim-vel;
+    in-out property <float> mao-escala;
+    in-out property <float> mao-limite: 2;
+    in-out property <int> mao-modo;
+    in-out property <int> mao-vel;
+    in-out property <int> mao-suav: 1;
+    in-out property <bool> mostrar-hist: true;
+    in property <string> hist-caminho;
+    in property <string> hist-texto;
 
     // saída do Rust
     in property <string> versao;
@@ -590,6 +634,8 @@ export component JanelaPrincipal inherits Window {
     callback ponto-solto();
     callback ponto-novo(float, float);
     callback ponto-apagar(int);
+    callback limpar-hist();
+    callback hist-alternado();
     pure callback valor-em(float) -> string;
     pure callback y-em(float) -> float;
 
@@ -709,6 +755,8 @@ export component JanelaPrincipal inherits Window {
                         vertical-stretch: 1;
                         caminho: root.caminho;
                         caminho-v: root.caminho-v;
+                        hist-caminho: root.hist-caminho;
+                        hist-texto: root.hist-texto;
                         area: root.area;
                         marcas-x: root.marcas-x;
                         marcas-y: root.marcas-y;
@@ -725,9 +773,9 @@ export component JanelaPrincipal inherits Window {
                     }
                     HorizontalLayout {
                         spacing: 10px;
-                        Text { text: "DPI do mouse"; color: Tema.sub; font-size: 12px; vertical-alignment: center; }
+                        Text { text: "DPI"; color: Tema.sub; font-size: 12px; vertical-alignment: center; }
                         Segmentado {
-                            width: 300px;
+                            width: 250px;
                             opcoes: ["400", "800", "1200", "1600", "3200"];
                             atual: root.dpi == 400 ? 0 : root.dpi == 800 ? 1 : root.dpi == 1200 ? 2 : root.dpi == 1600 ? 3 : root.dpi == 3200 ? 4 : -1;
                             mudou(i) => {
@@ -735,14 +783,17 @@ export component JanelaPrincipal inherits Window {
                                 root.alterado();
                             }
                         }
-                        Text {
-                            text: root.unidade == 1 ? "também converte a curva em pol/s" : "só muda a escala do gráfico (m/s)";
-                            color: Tema.fraco;
-                            font-size: 11px;
-                            horizontal-stretch: 1;
-                            horizontal-alignment: right;
-                            vertical-alignment: center;
+                        Rectangle { horizontal-stretch: 1; }
+                        Rectangle { width: 10px; height: 10px; y: (parent.height - 10px) / 2; border-radius: 2px; background: #f9e2af90; }
+                        Text { text: "Histórico"; color: Tema.sub; font-size: 12px; vertical-alignment: center; }
+                        VerticalLayout {
+                            alignment: center;
+                            Chave {
+                                ligado <=> root.mostrar-hist;
+                                mudou => { root.hist-alternado(); }
+                            }
                         }
+                        Botao { texto: "Limpar"; clicado => { root.limpar-hist(); } }
                     }
                 }
                 Cartao {
@@ -844,8 +895,19 @@ export component JanelaPrincipal inherits Window {
                         }
                         if root.modo == 4: Text { text: "Depois do último ponto"; color: Tema.sub; font-size: 12px; font-weight: 700; }
                         if root.modo == 4: Segmentado {
-                            opcoes: ["Limite (reta)", "Segue a inclinação"];
+                            opcoes: ["Limite", "Segue", "Inclinação"];
                             atual <=> root.cauda;
+                            mudou => { root.alterado(); }
+                        }
+                        if root.modo == 4 && root.cauda == 2: Deslizador {
+                            rotulo: "Inclinação da cauda";
+                            extra: root.unidade == 1 ? "multiplicador por pol/s" : "multiplicador por c/ms";
+                            minimo: -0.1;
+                            maximo: 0.3;
+                            passo: 0.001;
+                            casas: 3;
+                            padrao: 0;
+                            valor <=> root.cauda-incl;
                             mudou => { root.alterado(); }
                         }
                         if root.modo == 4: HorizontalLayout {
@@ -876,6 +938,13 @@ export component JanelaPrincipal inherits Window {
                             opcoes: ["contagens/ms", "pol/s (usa o DPI)"];
                             atual <=> root.unidade;
                             mudou => { root.alterado(); }
+                        }
+                        Text {
+                            text: root.unidade == 1 ? "Com pol/s a curva vale igual em qualquer DPI: o DPI escolhido embaixo do gráfico converte a velocidade."
+                                : "O DPI embaixo do gráfico só muda a escala em m/s.";
+                            color: Tema.fraco;
+                            font-size: 12px;
+                            wrap: word-wrap;
                         }
                         Rectangle { height: 1px; background: Tema.borda; }
                         Deslizador {
@@ -948,6 +1017,38 @@ export component JanelaPrincipal inherits Window {
                             valor <=> root.suav;
                             mudou => { root.alterado(); }
                         }
+                        Segmentado {
+                            opcoes: ["Constante de tempo", "Meia-vida"];
+                            atual <=> root.meia-vida;
+                            mudou => { root.alterado(); }
+                        }
+                        Deslizador {
+                            rotulo: "Suavização da saída";
+                            extra: "o multiplicador muda aos poucos";
+                            minimo: 0;
+                            maximo: 20;
+                            passo: 0.5;
+                            casas: 1;
+                            unidade: " ms";
+                            padrao: 0;
+                            valor <=> root.suav-saida;
+                            mudou => { root.alterado(); }
+                        }
+                        Text { text: "Taxa do mouse (Hz)"; color: Tema.sub; font-size: 12px; font-weight: 700; }
+                        Segmentado {
+                            opcoes: ["Medir", "1000", "2000", "4000", "8000"];
+                            atual: root.polling == 0 ? 0 : root.polling == 1000 ? 1 : root.polling == 2000 ? 2 : root.polling == 4000 ? 3 : root.polling == 8000 ? 4 : -1;
+                            mudou(i) => {
+                                root.polling = i == 0 ? 0 : i == 1 ? 1000 : i == 2 ? 2000 : i == 3 ? 4000 : 8000;
+                                root.alterado();
+                            }
+                        }
+                        Text {
+                            text: "\"Medir\" usa o tempo real entre relatórios. Um valor fixo ajuda receptor sem fio com intervalos irregulares.";
+                            color: Tema.fraco;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
                         Rectangle { height: 1px; background: Tema.borda; }
                         Text { text: "Eixos e ângulo"; color: Tema.sub; font-size: 12px; font-weight: 700; }
                         Segmentado {
@@ -1004,6 +1105,87 @@ export component JanelaPrincipal inherits Window {
                             unidade: "°";
                             padrao: 0;
                             valor <=> root.snap;
+                            mudou => { root.alterado(); }
+                        }
+                        if root.snap > 0: Segmentado {
+                            opcoes: ["Corte", "Suave (comprime)"];
+                            atual <=> root.snap-suave;
+                            mudou => { root.alterado(); }
+                        }
+                        Deslizador {
+                            rotulo: "Bias";
+                            extra: "0 = componente · 1 = mantém a direção";
+                            minimo: 0;
+                            maximo: 1;
+                            passo: 0.05;
+                            casas: 2;
+                            padrao: 0;
+                            valor <=> root.bias;
+                            mudou => { root.alterado(); }
+                        }
+                        Rectangle { height: 1px; background: Tema.borda; }
+                        Text { text: "Direção (Dimension)"; color: Tema.sub; font-size: 12px; font-weight: 700; }
+                        Text {
+                            text: "Ganho conforme a direção do movimento, sem entortar o ângulo. Tudo em 1× = sem efeito.";
+                            color: Tema.fraco;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+                        Deslizador { rotulo: "→ Direita"; minimo: 0.25; maximo: 4; passo: 0.01; casas: 2; unidade: "×"; padrao: 1; valor <=> root.dim-dir; mudou => { root.alterado(); } }
+                        Deslizador { rotulo: "↑ Cima"; minimo: 0.25; maximo: 4; passo: 0.01; casas: 2; unidade: "×"; padrao: 1; valor <=> root.dim-cima; mudou => { root.alterado(); } }
+                        Deslizador { rotulo: "← Esquerda"; minimo: 0.25; maximo: 4; passo: 0.01; casas: 2; unidade: "×"; padrao: 1; valor <=> root.dim-esq; mudou => { root.alterado(); } }
+                        Deslizador { rotulo: "↓ Baixo"; minimo: 0.25; maximo: 4; passo: 0.01; casas: 2; unidade: "×"; padrao: 1; valor <=> root.dim-baixo; mudou => { root.alterado(); } }
+                        Deslizador { rotulo: "Diagonais"; extra: "extra a 45°"; minimo: 0.25; maximo: 4; passo: 0.01; casas: 2; unidade: "×"; padrao: 1; valor <=> root.dim-diag; mudou => { root.alterado(); } }
+                        Segmentado {
+                            opcoes: ["Na sensibilidade", "Na velocidade"];
+                            atual <=> root.dim-vel;
+                            mudou => { root.alterado(); }
+                        }
+                        Rectangle { height: 1px; background: Tema.borda; }
+                        Text { text: "Aceleração da mão"; color: Tema.sub; font-size: 12px; font-weight: 700; }
+                        Text {
+                            text: "Um fator extra quando a mão acelera ou freia. Escala positiva aumenta, negativa corta; 0 desliga.";
+                            color: Tema.fraco;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+                        Deslizador {
+                            rotulo: "Escala";
+                            extra: root.unidade == 1 ? "por (pol/s)/ms" : "por (c/ms)/ms";
+                            minimo: -5;
+                            maximo: 5;
+                            passo: 0.05;
+                            casas: 2;
+                            padrao: 0;
+                            valor <=> root.mao-escala;
+                            mudou => { root.alterado(); }
+                        }
+                        if root.mao-escala != 0: Deslizador {
+                            rotulo: "Limite";
+                            extra: "fator máximo (e 1/limite mínimo)";
+                            minimo: 1;
+                            maximo: 5;
+                            passo: 0.05;
+                            casas: 2;
+                            unidade: "×";
+                            padrao: 2;
+                            valor <=> root.mao-limite;
+                            mudou => { root.alterado(); }
+                        }
+                        if root.mao-escala != 0: Segmentado {
+                            opcoes: ["Ambos", "Acelerando", "Freando"];
+                            atual <=> root.mao-modo;
+                            mudou => { root.alterado(); }
+                        }
+                        if root.mao-escala != 0: Segmentado {
+                            opcoes: ["Na sensibilidade", "Na velocidade"];
+                            atual <=> root.mao-vel;
+                            mudou => { root.alterado(); }
+                        }
+                        if root.mao-escala != 0: Text { text: "Suavização da detecção"; color: Tema.sub; font-size: 12px; }
+                        if root.mao-escala != 0: Segmentado {
+                            opcoes: ["Baixa", "Normal", "Alta"];
+                            atual <=> root.mao-suav;
                             mudou => { root.alterado(); }
                         }
                     }

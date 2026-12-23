@@ -33,6 +33,99 @@ struct App {
     editando_v: bool,
     /// modelo fixo dos pontos: recriá-lo destruiria o ponto que está sendo arrastado
     modelo_pontos: Rc<VecModel<PontoUi>>,
+    /// histórico: "total" no momento do último "Limpar"
+    hist_limpo: u64,
+}
+
+/// /run/hidaccel/historico, gravado pelo serviço
+#[derive(Default)]
+struct Hist {
+    total: u64,
+    taxa: f64,
+    taxa_min: f64,
+    taxa_max: f64,
+    jitter_us: f64,
+    media_us: f64,
+    v: Vec<f64>,
+}
+
+fn ler_hist() -> Option<Hist> {
+    // HIDACCEL_HISTORICO: outro arquivo (testes)
+    let arq = std::env::var("HIDACCEL_HISTORICO").unwrap_or_else(|_| "/run/hidaccel/historico".into());
+    let t = std::fs::read_to_string(arq).ok()?;
+    let mut h = Hist::default();
+    for l in t.lines() {
+        let Some((k, v)) = l.split_once(' ') else { continue };
+        let n = v.trim().parse::<f64>().unwrap_or(0.0);
+        match k {
+            "total" => h.total = n as u64,
+            "taxa" => h.taxa = n,
+            "taxa_min" => h.taxa_min = n,
+            "taxa_max" => h.taxa_max = n,
+            "jitter_us" => h.jitter_us = n,
+            "media_us" => h.media_us = n,
+            "v" => h.v = v.split_whitespace().filter_map(|x| x.parse().ok()).collect(),
+            _ => {}
+        }
+    }
+    Some(h)
+}
+
+/// barras do histórico no gráfico e o resumo em texto
+fn atualizar_hist(ui: &JanelaPrincipal, app: &mut App) {
+    let h = ler_hist().unwrap_or_default();
+    if h.total < app.hist_limpo {
+        app.hist_limpo = 0; // o serviço reiniciou
+    }
+    let novos = (h.total - app.hist_limpo).min(h.v.len() as u64) as usize;
+    let v = &h.v[h.v.len() - novos..];
+    if v.is_empty() || !ui.get_mostrar_hist() {
+        ui.set_hist_caminho(SharedString::new());
+        ui.set_hist_texto(
+            if v.is_empty() && ui.get_mostrar_hist() { "Histórico: sem dados ainda, mexa o mouse" } else { "" }.into(),
+        );
+        return;
+    }
+    const NB: usize = 60;
+    let mut b = [0usize; NB];
+    for x in v {
+        let i = ((x / app.xmax) * NB as f64) as usize;
+        b[i.min(NB - 1)] += 1;
+    }
+    let maior = *b.iter().max().unwrap_or(&1) as f64;
+    let (w, ht) = app.tam;
+    let larg = w / NB as f64;
+    let mut cam = String::new();
+    for (i, c) in b.iter().enumerate() {
+        if *c == 0 {
+            continue;
+        }
+        let x0 = i as f64 * larg + 1.0;
+        let x1 = (i + 1) as f64 * larg - 1.0;
+        let y = ht - (*c as f64 / maior) * ht * 0.45;
+        cam += &format!("M {x0:.1} {ht:.1} L {x0:.1} {y:.1} L {x1:.1} {y:.1} L {x1:.1} {ht:.1} Z ");
+    }
+    ui.set_hist_caminho(cam.into());
+    let pico = v.iter().cloned().fold(0.0, f64::max);
+    let rms = (v.iter().map(|x| x * x).sum::<f64>() / v.len() as f64).sqrt();
+    let dpi = app.conf.dpi;
+    let jit = if h.media_us > 0.0 { h.jitter_us / h.media_us * 100.0 } else { 0.0 };
+    ui.set_hist_texto(
+        format!(
+            "Pico {} c/ms ({} m/s) · RMS {} c/ms · {} janelas · {} Hz ({}–{}) · jitter {} µs ({}%)",
+            num(pico, 1),
+            num(ms_de(pico, dpi), 2),
+            num(rms, 1),
+            v.len(),
+            num(h.taxa, 0),
+            num(h.taxa_min, 0),
+            num(h.taxa_max, 0),
+            num(h.jitter_us, 1),
+            num(jit, 0)
+        )
+        .into(),
+    );
+    app.hist_limpo = app.hist_limpo.min(h.total);
 }
 
 /// número com vírgula decimal (pt-BR)
@@ -56,7 +149,6 @@ fn para_ui(ui: &JanelaPrincipal, c: &Conf) {
     ui.set_cap(c.p.cap as f32);
     ui.set_suav(c.suav as f32);
     ui.set_dpi(c.dpi);
-    ui.set_cauda(if c.p.cauda_alinhar { 1 } else { 0 });
     ui.set_unidade(if c.p.pol_s { 1 } else { 0 });
     ui.set_metrica(if c.indep { 1 } else { 0 });
     ui.set_razao_v(c.p.razao_v as f32);
@@ -65,6 +157,24 @@ fn para_ui(ui: &JanelaPrincipal, c: &Conf) {
     ui.set_inv_y(c.inv_y);
     ui.set_rotacao(c.rotacao as f32);
     ui.set_snap(c.snap as f32);
+    ui.set_cauda(c.p.cauda as i32);
+    ui.set_cauda_incl(c.p.cauda_incl as f32);
+    ui.set_snap_suave(if c.snap_suave { 1 } else { 0 });
+    ui.set_suav_saida(c.suav_saida as f32);
+    ui.set_meia_vida(if c.meia_vida { 1 } else { 0 });
+    ui.set_polling(c.polling_hz);
+    ui.set_bias(c.bias as f32);
+    ui.set_dim_dir(c.dim[0] as f32);
+    ui.set_dim_cima(c.dim[1] as f32);
+    ui.set_dim_esq(c.dim[2] as f32);
+    ui.set_dim_baixo(c.dim[3] as f32);
+    ui.set_dim_diag(c.dim_diag as f32);
+    ui.set_dim_vel(if c.dim_vel { 1 } else { 0 });
+    ui.set_mao_escala(c.mao_escala as f32);
+    ui.set_mao_limite(c.mao_limite as f32);
+    ui.set_mao_modo(c.mao_modo);
+    ui.set_mao_vel(if c.mao_vel { 1 } else { 0 });
+    ui.set_mao_suav(c.mao_suav);
 }
 
 fn de_ui(ui: &JanelaPrincipal, antes: &Conf) -> Conf {
@@ -87,7 +197,8 @@ fn de_ui(ui: &JanelaPrincipal, antes: &Conf) -> Conf {
             cap: r(ui.get_cap(), 2),
             pontos: antes.p.pontos.clone(),
             pontos_v: if ui.get_v_separada() { antes.p.pontos_v.clone() } else { vec![] },
-            cauda_alinhar: ui.get_cauda() == 1,
+            cauda: ui.get_cauda().clamp(0, 2) as u8,
+            cauda_incl: r(ui.get_cauda_incl(), 4),
             pol_s: ui.get_unidade() == 1,
             dpi: ui.get_dpi() as f64,
             razao_v: r(ui.get_razao_v(), 2),
@@ -99,6 +210,19 @@ fn de_ui(ui: &JanelaPrincipal, antes: &Conf) -> Conf {
         inv_y: ui.get_inv_y(),
         rotacao: r(ui.get_rotacao(), 1),
         snap: r(ui.get_snap(), 1),
+        snap_suave: ui.get_snap_suave() == 1,
+        suav_saida: r(ui.get_suav_saida(), 1),
+        meia_vida: ui.get_meia_vida() == 1,
+        polling_hz: ui.get_polling(),
+        bias: r(ui.get_bias(), 2),
+        dim: [r(ui.get_dim_dir(), 2), r(ui.get_dim_cima(), 2), r(ui.get_dim_esq(), 2), r(ui.get_dim_baixo(), 2)],
+        dim_diag: r(ui.get_dim_diag(), 2),
+        dim_vel: ui.get_dim_vel() == 1,
+        mao_escala: r(ui.get_mao_escala(), 3),
+        mao_limite: r(ui.get_mao_limite(), 2),
+        mao_modo: ui.get_mao_modo(),
+        mao_vel: ui.get_mao_vel() == 1,
+        mao_suav: ui.get_mao_suav(),
     }
 }
 
@@ -251,6 +375,7 @@ fn atualizar_curva(ui: &JanelaPrincipal, app: &mut App) {
     app.xmax = xmax;
     app.ymax = ymax;
     app.amostras = am;
+    atualizar_hist(ui, app);
 }
 
 fn atualizar_status(ui: &JanelaPrincipal, app: &mut App) {
@@ -401,6 +526,7 @@ fn main() -> Result<(), slint::PlatformError> {
         arrastando: false,
         editando_v: false,
         modelo_pontos: Rc::new(VecModel::default()),
+        hist_limpo: 0,
     }));
     ui.set_pontos(ModelRc::from(app.borrow().modelo_pontos.clone()));
     ui.set_versao(format!("v{}", env!("CARGO_PKG_VERSION")).into());
@@ -616,7 +742,8 @@ fn main() -> Result<(), slint::PlatformError> {
             let m = curva::multiplicador(p, v, false);
             let un = if p.pol_s { format!(" · {} pol/s", num(v * p.fator_unidade(), 1)) } else { String::new() };
             let mv = if p.vertical_separada() { format!(" · V ×{}", num(curva::multiplicador(p, v, true), 3)) } else { String::new() };
-            format!("{} c/ms{} · {} m/s → ×{}{}", num(v, 1), un, num(ms_de(v, a.conf.dpi), 2), num(m, 3), mv).into()
+            let ef = format!(" · {} DPI efetivo", num(m * a.conf.dpi as f64, 0));
+            format!("{} c/ms{} · {} m/s → ×{}{}{}", num(v, 1), un, num(ms_de(v, a.conf.dpi), 2), num(m, 3), mv, ef).into()
         }
     });
 
@@ -691,6 +818,37 @@ fn main() -> Result<(), slint::PlatformError> {
             atualizar_status(&ui, &mut a);
         }
     });
+
+    ui.on_limpar_hist({
+        let app = app.clone();
+        let weak = ui.as_weak();
+        move || {
+            let ui = weak.unwrap();
+            let mut a = app.borrow_mut();
+            a.hist_limpo = ler_hist().map(|h| h.total).unwrap_or(0);
+            atualizar_hist(&ui, &mut a);
+        }
+    });
+    ui.on_hist_alternado({
+        let app = app.clone();
+        let weak = ui.as_weak();
+        move || {
+            let ui = weak.unwrap();
+            atualizar_hist(&ui, &mut app.borrow_mut());
+        }
+    });
+    let timer_hist = slint::Timer::default();
+    {
+        let app = app.clone();
+        let weak = ui.as_weak();
+        timer_hist.start(slint::TimerMode::Repeated, Duration::from_millis(500), move || {
+            if let Some(ui) = weak.upgrade() {
+                if let Ok(mut a) = app.try_borrow_mut() {
+                    atualizar_hist(&ui, &mut a);
+                }
+            }
+        });
+    }
 
     // estado do serviço a cada 1,5 s
     let timer_status = slint::Timer::default();

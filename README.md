@@ -113,13 +113,25 @@ Everything can be set from the interface or by hand in `~/.config/hidaccel/hidac
 | `dpi` | mouse DPI: converts the curve when `unidade = pols` and gives the m/s scale in the interface |
 | `pontos` (points) | points mode: list of `speed:multiplier` (up to 64), e.g. `0:1 6:1 20:1.4 45:1.7` |
 | `pontos_v` | separate vertical curve in points mode; `igual` (same) = use the horizontal one |
-| `cauda` (tail) | after the last point: `limite` (flat) or `alinhar` (follows the spline's slope) |
+| `cauda` (tail) | after the last point: `limite` (flat), `alinhar` (follows the spline's slope) or a number (fixed slope) |
 | `unidade` (unit) | curve speed in `cms` (counts/ms) or `pols` (inches/s, DPI-independent) |
 | `metrica` (metric) | `euclidiana`: the vector's speed feeds the curves · `independente`: \|x\| feeds the horizontal curve and \|y\| the vertical one |
 | `sensibilidade_v` | vertical sensitivity relative to horizontal (1 = same) |
 | `inverter_x`, `inverter_y` | `sim` inverts the axis |
 | `rotacao` (rotation) | rotates movement in degrees (−180 to 180), to fix a tilted grip |
 | `snapping` | angle snapping in degrees (0 = off): movement closer to an axis than this becomes straight |
+| `snapping_modo` | `corte` (cut: zeroes the smaller axis) or `suave` (soft: compresses the angle near the axis, without losing resolution) |
+| `suavizacao_modo` | `tempo` (the ms are a time constant) or `meia_vida` (half-life) |
+| `suavizacao_saida_ms` | smooths the applied multiplier (0 = off): sensitivity changes gradually, without delaying movement |
+| `polling_hz` | `0` measures the real time between reports; a fixed value (e.g. `1000`) ignores receiver jitter |
+| `bias` | `0` = component (H curve on x, V on y) · `1` = a single sensitivity blended by angle (keeps the direction) |
+| `dim_direita`, `dim_cima`, `dim_esquerda`, `dim_baixo`, `dim_diagonal` | Dimension: gain per movement direction (right, up, left, down, diagonals; 1 = no effect) |
+| `dim_alvo` | `sensibilidade` (multiplies the output) or `velocidade` (multiplies the speed before the curve) |
+| `mao_escala` | hand-acceleration modulation, per (unit)/ms; positive boosts, negative cuts, `0` = off |
+| `mao_limite` | maximum factor (and 1/limit as minimum) |
+| `mao_sobre` | `ambos` (both), `aceleracao` (only while the hand speeds up) or `desaceleracao` (only while it slows down) |
+| `mao_alvo` | `sensibilidade` or `velocidade` |
+| `mao_suavizacao` | `baixa`, `normal` or `alta` (2, 5 or 12 ms of detection smoothing) |
 
 ### Units
 
@@ -145,7 +157,7 @@ The final result is multiplied by `sensibilidade` (and, on the Y axis, also by `
 
 ### Features inspired by Custom Curve
 
-The `pontos` mode and the axis options follow Custom Curve's core features (Grady Interface Solutions, Windows): a free curve from control points with a spline, flat or aligned tail, separate horizontal and vertical curves, Euclidean or independent metric, speed in in/s, axis inversion, rotation and angle snapping. Hand-acceleration modulation, Dimension, Bias, per-app profiles and the histogram were left out.
+The `pontos` mode and the axis options follow Custom Curve's core features (Grady Interface Solutions, Windows): a free curve from control points with a spline, flat or aligned tail, separate horizontal and vertical curves, Euclidean or independent metric, speed in in/s, axis inversion, rotation and angle snapping. Hand-acceleration modulation, Dimension (gain per direction), Bias, soft snapping, output smoothing, fixed polling rate and a **history** are also in: the service records speed in 100 ms windows to `/run/hidaccel/historico`, and the interface draws it as bars on the graph, with peak, RMS, mouse rate and jitter. Custom Curve doesn't publish its formulas for hand acceleration, Dimension and Bias; hidaccel's are in the code (`daemon/hidaccel.c`). Per-app profiles were left out.
 
 ## Games and anti-cheat
 
@@ -184,7 +196,7 @@ sudo rm -r /usr/local/lib/hidaccel
 
 ## Tests
 
-`tests/teste-uhid.py` creates a virtual mouse (uhid) with exact speeds and checks the evdev output against the curve. It covers linear, cap, directions, diagonal, independent metric, points (with tail and in/s), vertical sensitivity and curve, inversion, rotation, snapping, live config changes, turning it off and running without a config. It needs root:
+`tests/teste-uhid.py` creates a virtual mouse (uhid) with exact speeds and checks the evdev output against the curve. It covers linear, cap, directions, diagonal, independent metric, points (with tail and in/s), vertical sensitivity and curve, inversion, rotation, snapping (cut and soft), fixed polling, output smoothing, history, bias, Dimension, hand acceleration, live config changes, turning it off and running without a config. It needs root:
 
 ```bash
 make -C daemon && sudo python3 -I tests/teste-uhid.py daemon/hidaccel daemon/hidaccel.bpf.o

@@ -41,3 +41,30 @@ suavizacao_ms = 2.0
 # graus
 #rotacao = 0
 #snapping = 0
+# corte | suave
+#snapping_modo = corte
+
+# --- suavização e taxa ---
+# tempo (constante de tempo) | meia_vida
+#suavizacao_modo = tempo
+#suavizacao_saida_ms = 0
+# 0 = medir o intervalo real
+#polling_hz = 0
+
+# --- bias, Dimension e aceleração da mão ---
+#bias = 0
+#dim_direita = 1
+#dim_cima = 1
+#dim_esquerda = 1
+#dim_baixo = 1
+#dim_diagonal = 1
+# sensibilidade | velocidade
+#dim_alvo = sensibilidade
+# 0 = desligada
+#mao_escala = 0
+#mao_limite = 2
+# ambos | aceleracao | desaceleracao
+#mao_sobre = ambos
+#mao_alvo = sensibilidade
+# baixa | normal | alta
+#mao_suavizacao = normal

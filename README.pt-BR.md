@@ -112,13 +112,25 @@ Tudo pode ser ajustado pela interface ou à mão em `~/.config/hidaccel/hidaccel
 | `dpi` | DPI do mouse: converte a curva quando `unidade = pols` e dá a escala em m/s na interface |
 | `pontos` | modo pontos: lista `velocidade:multiplicador` (até 64), ex. `0:1 6:1 20:1.4 45:1.7` |
 | `pontos_v` | curva própria do eixo vertical no modo pontos; `igual` = usa a horizontal |
-| `cauda` | depois do último ponto: `limite` (reta) ou `alinhar` (segue a inclinação da spline) |
+| `cauda` | depois do último ponto: `limite` (reta), `alinhar` (segue a inclinação da spline) ou um número (inclinação fixa) |
 | `unidade` | velocidade da curva em `cms` (contagens/ms) ou `pols` (polegadas/s, independe do DPI) |
 | `metrica` | `euclidiana`: a velocidade do vetor alimenta as curvas · `independente`: \|x\| vai na curva horizontal e \|y\| na vertical |
 | `sensibilidade_v` | sensibilidade vertical relativa à horizontal (1 = igual) |
 | `inverter_x`, `inverter_y` | `sim` inverte o eixo |
 | `rotacao` | gira o movimento em graus (−180 a 180), para corrigir pegada torta |
 | `snapping` | angle snapping em graus (0 = desligado): movimentos mais perto de um eixo que isso viram retos |
+| `snapping_modo` | `corte` (zera o eixo menor) ou `suave` (comprime o ângulo perto do eixo, sem perder resolução) |
+| `suavizacao_modo` | `tempo` (os ms são constante de tempo) ou `meia_vida` |
+| `suavizacao_saida_ms` | suaviza o multiplicador aplicado (0 = sem): a sensibilidade muda aos poucos, sem atrasar o movimento |
+| `polling_hz` | `0` mede o tempo real entre relatórios; um valor fixo (ex. `1000`) ignora o jitter do receptor |
+| `bias` | `0` = componente (curva H no x, V no y) · `1` = uma sensibilidade só, misturada pelo ângulo (preserva a direção) |
+| `dim_direita`, `dim_cima`, `dim_esquerda`, `dim_baixo`, `dim_diagonal` | Dimension: ganho por direção do movimento (1 = sem efeito) |
+| `dim_alvo` | `sensibilidade` (multiplica a saída) ou `velocidade` (multiplica a velocidade antes da curva) |
+| `mao_escala` | modulação pela aceleração da mão, por (unidade)/ms; positivo aumenta, negativo corta, `0` desliga |
+| `mao_limite` | fator máximo (e 1/limite como mínimo) |
+| `mao_sobre` | `ambos`, `aceleracao` (só quando a mão acelera) ou `desaceleracao` (só quando freia) |
+| `mao_alvo` | `sensibilidade` ou `velocidade` |
+| `mao_suavizacao` | `baixa`, `normal` ou `alta` (2, 5 ou 12 ms na detecção) |
 
 ### Unidades
 
@@ -144,7 +156,7 @@ O resultado final é multiplicado pela `sensibilidade` (e, no eixo Y, também pe
 
 ### Recursos inspirados no Custom Curve
 
-O modo `pontos` e as opções de eixo seguem as funções principais do Custom Curve (Grady Interface Solutions, Windows): curva livre por pontos de controle com spline, cauda reta ou alinhada, curvas horizontal e vertical separadas, métrica euclidiana ou independente, velocidade em pol/s, inverter eixos, rotação e angle snapping. Ficaram de fora a modulação pela aceleração da mão, Dimension, Bias, perfis por aplicativo e o histograma.
+O modo `pontos` e as opções de eixo seguem as funções principais do Custom Curve (Grady Interface Solutions, Windows): curva livre por pontos de controle com spline, cauda reta ou alinhada, curvas horizontal e vertical separadas, métrica euclidiana ou independente, velocidade em pol/s, inverter eixos, rotação e angle snapping. Também entraram a modulação pela aceleração da mão, o Dimension (ganho por direção), o Bias, o snapping suave, a suavização da saída, a taxa de polling fixa e o **histórico**: o serviço grava a velocidade em janelas de 100 ms em `/run/hidaccel/historico`, e a interface mostra as barras no gráfico, com pico, RMS, taxa do mouse e jitter. As fórmulas do Custom Curve para a mão, o Dimension e o Bias não são publicadas; as do hidaccel estão no código (`daemon/hidaccel.c`). Ficaram de fora os perfis por aplicativo.
 
 ## Jogos e anti-cheat
 
@@ -182,7 +194,7 @@ sudo rm -r /usr/local/lib/hidaccel
 
 ## Testes
 
-`tests/teste-uhid.py` cria um mouse virtual (uhid) com velocidades exatas e confere a saída no evdev contra a curva. Os casos cobertos são: linear, cap, direções, diagonal, métrica independente, pontos (com cauda e pol/s), sensibilidade e curva vertical, inverter, rotação, snapping, troca de config ao vivo, desligar e ficar sem config. Precisa de root:
+`tests/teste-uhid.py` cria um mouse virtual (uhid) com velocidades exatas e confere a saída no evdev contra a curva. Os casos cobertos são: linear, cap, direções, diagonal, métrica independente, pontos (com cauda e pol/s), sensibilidade e curva vertical, inverter, rotação, snapping (corte e suave), polling fixo, suavização da saída, histórico, bias, Dimension, aceleração da mão, troca de config ao vivo, desligar e ficar sem config. Precisa de root:
 
 ```bash
 make -C daemon && sudo python3 -I tests/teste-uhid.py daemon/hidaccel daemon/hidaccel.bpf.o

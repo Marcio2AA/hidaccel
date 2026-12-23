@@ -144,6 +144,56 @@ conf('modo = pontos\npontos = 0:1\nsnapping = 10\n')
 res.append(fase_vet('snapping 10°: 7° vira horizontal', 8, 1, 500, 2000, 8.0, 0))
 res.append(fase_vet('snapping 10°: 27° passa', 2, 1, 500, 2000, 2.0, 1.0))
 
+# itens rápidos
+conf('modo = linear\naceleracao = 0.1\ncap = 4\npolling_hz = 1000\n')
+res.append(fase('polling fixo 1000 Hz: 8 c/ms vira 2', 2, 0, 250, 3000, 1.2))
+conf('modo = linear\naceleracao = 0.1\ncap = 4\nsuavizacao_saida_ms = 5\n')
+res.append(fase('suavização da saída 5 ms: 8 c/ms', 2, 0, 250, 3000, 1.8))
+conf('modo = pontos\npontos = 0:1 4:1 8:3\ncauda = 0.25\n')
+res.append(fase('cauda com inclinação 0,25 a 16 c/ms', 4, 0, 250, 3000, 5.0))
+
+# histórico gravado pelo daemon
+conf('modo = pontos\npontos = 0:1\n')
+fase('(histórico) 8 c/ms a 4000 Hz', 2, 0, 250, 4000, 1.0)
+time.sleep(0.7)
+hl = dict(l.split(' ', 1) for l in open('/run/hidaccel/historico').read().splitlines())
+vs = [float(x) for x in hl['v'].split()]
+pico, taxa = max(vs[-6:]), float(hl['taxa'])
+okh = abs(pico - 8) < 0.4 and abs(taxa - 4000) < 300
+print(f"{'OK ' if okh else 'ERRO'} histórico: pico {pico:.2f} c/ms (esperado 8), taxa {taxa:.0f} Hz (esperado 4000), jitter {hl['jitter_us']} µs", flush=True)
+res.append(okh)
+
+# médios: bias, Dimension, snapping soft, mão
+conf('modo = pontos\npontos = 0:2\nsensibilidade_v = 0.5\nbias = 1\n')
+res.append(fase_vet('bias 1: diagonal com H 2× e V 1×', 1, 1, 500, 2000, 1.5, 1.5))
+res.append(fase_vet('bias 1: horizontal', 2, 0, 500, 2000, 4.0, 0))
+res.append(fase_vet('bias 1: vertical', 0, 2, 500, 2000, 0, 2.0))
+conf('modo = pontos\npontos = 0:1\ndim_direita = 2\n')
+res.append(fase_vet('dimension: direita 2×', 2, 0, 500, 2000, 4.0, 0))
+res.append(fase_vet('dimension: esquerda 1×', -2, 0, 500, 2000, -2.0, 0))
+res.append(fase_vet('dimension: diagonal ↘ 1,5×', 1, 1, 500, 2000, 1.5, 1.5))
+conf('modo = linear\naceleracao = 0.1\ncap = 4\ndim_direita = 2\ndim_alvo = velocidade\n')
+res.append(fase('dimension na velocidade: 8→16 c/ms', 2, 0, 250, 3000, 2.6))
+conf('modo = pontos\npontos = 0:1\nsnapping = 30\nsnapping_modo = suave\n')
+res.append(fase_vet('snapping suave 30°: 11,3° vira 4,3°', 10, 2, 500, 2000, 10.170, 0.758))
+res.append(fase_vet('snapping suave 30°: 45° não muda', 3, 3, 500, 2000, 3.0, 3.0))
+conf('modo = pontos\npontos = 0:1\nmao_escala = 2\nmao_limite = 2\nmao_sobre = aceleracao\n')
+res.append(fase('mão: velocidade constante não muda', 2, 0, 250, 3000, 1.0))
+# rampa: dx de 1 a 8 em 100 ms → a mão acelera
+coletar()
+t = time.perf_counter_ns(); ent = 0
+for k in range(400):
+    passo = 1 + k * 7 // 399
+    rel(passo, 0); ent += passo
+    t += 250000
+    while time.perf_counter_ns() < t: pass
+time.sleep(0.15); coletar()
+mr = soma['x'] / ent
+okm = mr > 1.25
+print(f"{'OK ' if okm else 'ERRO'} {'mão: acelerando aumenta':34s} entrada {ent:6d}  saída {soma['x']:7d}  ×{mr:.3f} (esperado > 1,25)", flush=True)
+res.append(okm)
+time.sleep(0.05)
+
 # troca de config ao vivo: sensibilidade 0.5, desligado → espera ×0.5
 open(CONF, 'w').write('dispositivos = 1234:abcd\nmodo = desligado\nsensibilidade = 0.5\n')
 time.sleep(0.8)
